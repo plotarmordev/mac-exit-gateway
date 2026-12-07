@@ -1,0 +1,175 @@
+#!/usr/sbin/nft -f
+# Gateway v3 ruleset: dual-stack, fail-closed, every client flow goes through mihomo.
+#   TCP  -> nft TPROXY -> mihomo :7893 (local delivery, kernel TCP stack, no /dev/net/tun)
+#   UDP  -> policy route (gw-policy.sh, table 2022) -> mihomo TUN `Meta` (system stack + GSO)
+#   rest -> table 2022's `unreachable default`; QUIC (UDP/443) and IPv6 are rejected first
+# Nothing ever reaches the WAN, the home LAN or the Mac host unproxied, even with mihomo dead
+# or the policy rules wiped (measured). Loaded at boot by nftables.service from
+# /etc/nftables.conf, which defines the variables and then includes this file:
+#
+#   define LAN_IF      = "tailscale0"        exit-node clients
+#   define CANARY_IF   = "gwk0"              gw-watch canary netns (treated exactly like LAN_IF)
+#   define TUN_IF      = "Meta"              mihomo TUN (UDP only)
+#   define TARGET_IF   = "gwkt0"             gw-watch's echo target (gw-policy.sh creates it)
+#   define CANARY_TARGET = 198.19.254.254    the echo target's address (must match gw.env)
+#   define WAN_IF      = "lima0"             the uplink NIC (home LAN or NAT): the only path to the internet
+#   define MGMT_IF     = "eth0"              Lima's user-mode network: host.lima.internal, i.e. the
+#                                            Mac's own loopback services. Replies and DHCP only.
+#   define MGMT_HOST   = 192.168.5.2         host.lima.internal: the only peer allowed on the
+#                                            management NIC (SSH into the VM)
+#   define HOME_LAN    = <home LAN>          may use the :7890 proxy fast path and SSH in
+#   define MINI_TS_IP  = <Mac's tailnet IP>  the Mac's canary (only tailnet peer allowed on :7890)
+#   define WAN_GROUP   = "gw-wan"            primary group of mihomo and tailscaled: the only WAN
+#                                            talkers
+#   define WAN_SYS_USERS = { "systemd-network" }   DHCP renew only. NTP is not tied to a user
+#                                            name: it passes by port, so chrony (Ubuntu),
+#                                            systemd-timesyncd (Debian) or any other clock
+#                                            daemon works with no drop-in and nothing can be
+#                                            missing on an image. systemd-resolve is NOT here:
+#                                            no plaintext DNS to the ISP. Every name here must
+#                                            exist, or the load fails closed at boot.
+#   define TPROXY_PORT = 7893
+#   define PROXY_PORT  = 7890
+#   define TPROXY_MARK = 0x20                must match gw-policy.sh
+#   define CLAMP_MSS   = 1240                tailscale0 MTU 1280 - 40
+#
+# One atomic transaction: a reload never opens a window with no rules.
+
+destroy table inet gateway
+
+table inet gateway {
+	# Never reachable from exit-node clients (home LAN, the Mac host, tailnet, link-local).
+	set private4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+			     172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+	}
+
+	# ts-quic-block, ahead of TPROXY: QUIC (UDP/443) and IPv6 from clients
+	# get an immediate reject, so apps fall back to TCP/443 over IPv4 instead of timing out.
+	chain quic_block {
+		type filter hook prerouting priority mangle - 1; policy accept;
+		iifname != { $LAN_IF, $CANARY_IF } accept
+	# Addressed to the gateway itself (sshd and tailscaled's PeerAPI on the gateway's own
+		# tailnet address, IPv6 included): input's business. Nothing below may reject it.
+		fib daddr type local accept
+		udp dport 443 counter reject comment "quic-reject"
+		# Neighbour discovery on L2 test links (tailscale0 is L3 and never sends it).
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+		# TCP gets a RST (instant ECONNREFUSED, happy-eyeballs falls back to IPv4 at once),
+		# everything else an ICMPv6 error (see icmp ratemask in sysctl-gateway.conf).
+		meta nfproto ipv6 meta l4proto tcp counter reject with tcp reset comment "ipv6-tcp-reset"
+		meta nfproto ipv6 counter reject with icmpx admin-prohibited comment "ipv6-reject"
+	}
+
+	chain divert {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname != { $LAN_IF, $CANARY_IF } accept
+		tcp flags & syn == syn tcp option maxseg size > $CLAMP_MSS tcp option maxseg size set $CLAMP_MSS
+		# The gateway's own addresses (sshd, tailscaled peerapi) go to the input chain.
+		fib daddr type local accept
+		# gw-watch's echo target exists for its canary namespace alone. A tailnet peer must not
+		# reach it: it could hold the watchdog's listener busy and so get mihomo SIGKILLed.
+		iifname $LAN_IF ip daddr $CANARY_TARGET counter drop comment "canary-target-from-tailnet"
+		# A client's DNS is answered by mihomo whatever resolver it asks for: a phone away from
+		# home still names its own router's private address. UDP/53 skips the LAN drop and is
+		# routed into the TUN (dns-hijack any:53); the LAN resolver itself is never reached.
+		# TCP/53 is not exempted: TCP never enters the TUN, so it stays dropped like the rest.
+		udp dport 53 counter accept comment "client-dns-to-mihomo"
+		ip daddr @private4 counter drop comment "lan-private-drop"
+		# TCP only: mihomo's UDP TPROXY managed 101 new flows/s with 5.6% loss in the lab;
+		# its TUN (system stack + GSO) did 51,768/s lossless, so UDP takes the TUN route.
+		meta l4proto tcp tproxy ip to 127.0.0.1:$TPROXY_PORT meta mark set meta mark | $TPROXY_MARK accept
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iif lo accept
+		# PMTUD must survive conntrack: ICMP errors for unknown flows are ct INVALID.
+		icmp type destination-unreachable accept
+		icmpv6 type packet-too-big accept
+		ct state established,related accept
+		ct state invalid counter drop comment "in-invalid"
+		meta mark & $TPROXY_MARK == $TPROXY_MARK accept comment "tproxied client flows -> mihomo"
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-router-solicit, echo-request } accept
+		icmp type echo-request limit rate 20/second accept
+		# Lima's management network: the host alone may SSH in (`limactl shell gw`); nothing else
+		# on this interface, ever.
+		iifname $MGMT_IF ip saddr $MGMT_HOST tcp dport 22 accept comment "lima-ssh"
+		iifname $WAN_IF udp dport 41641 accept comment "tailscaled WireGuard (port lives in /etc/default/tailscaled)"
+		iifname $WAN_IF udp sport 67 udp dport 68 accept comment "DHCPv4"
+		iifname $WAN_IF udp dport 546 accept comment "DHCPv6"
+		iifname $WAN_IF ip saddr $HOME_LAN tcp dport { 22, $PROXY_PORT } accept comment "LAN admin SSH + proxy fast path"
+		# From the tailnet, only the gateway's own tailnet addresses exist (IPv4 and IPv6): its
+		# LAN address and every other listener stay unreachable. IPv6 SSH and PeerAPI to
+	# the gateway's own fd7a: address work, so the tailnet's DNS and file transfer keep working.
+		iifname $LAN_IF meta nfproto ipv4 ip daddr != 100.64.0.0/10 counter drop comment "ts-own-addr-only"
+		iifname $LAN_IF meta nfproto ipv6 ip6 daddr != fd7a:115c:a1e0::/48 counter drop comment "ts-own-addr-only-v6"
+		iifname $LAN_IF ip saddr $MINI_TS_IP tcp dport $PROXY_PORT accept comment "Mac mini host canary"
+		iifname $LAN_IF tcp dport { $PROXY_PORT, $TPROXY_PORT, 9090 } counter drop comment "proxy-ports-from-tailnet"
+		# sshd + tailscaled PeerAPI (exit-node DNS and file transfer; tailscaled picks a TCP
+		# port in 32768-60999). An allow-list, not "any TCP port".
+		iifname $LAN_IF tcp dport { 22, 32768-60999 } counter accept comment "sshd + tailscaled peerapi"
+		limit rate 10/minute log prefix "gw-in-drop: " level warn
+		counter drop comment "in-policy-drop"
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		# First, before any established/ICMP accept: client traffic may only be forwarded into
+		# mihomo's TUN. A UDP flow that was established through the TUN must not continue out
+		# the WAN via `main` if the policy rules vanish mid-flow (cross-family review finding).
+		iifname { $LAN_IF, $CANARY_IF } oifname != $TUN_IF counter reject with icmpx admin-prohibited comment "lan-unproxied-reject"
+		icmp type destination-unreachable accept
+		icmpv6 type packet-too-big accept
+		ct state established,related accept
+		ct state invalid counter drop comment "fwd-invalid"
+		# UDP into mihomo's TUN and its replies. TCP never: it must come through TPROXY, so a
+		# lost TPROXY rule fails closed (and gw-watch's TCP canary sees it). ICMP from clients
+		# never either: mihomo's TUN forwards echo requests itself, straight out of the WAN
+		# with this gateway's own address, whatever node EXIT points to (measured: 20 of 20
+		# client pings reached the far side, also with an HTTP-proxy node). No proxy carries
+		# ICMP, so a client's ping would show the home IP. It now fails at once instead, at
+		# the first rule above. The ICMP errors of path-MTU discovery are replies, not client
+		# traffic: they still pass (TUN -> client, second rule below).
+		iifname { $LAN_IF, $CANARY_IF } oifname $TUN_IF meta l4proto udp accept
+		iifname $TUN_IF oifname { $LAN_IF, $CANARY_IF } accept
+		# A silent forward drop must leave evidence.
+		limit rate 10/minute log prefix "gw-fwd-drop: " level warn
+		counter drop comment "fwd-policy-drop"
+	}
+
+	# Policy drop. Only mihomo and tailscaled (primary group gw-wan) talk to the WAN, plus
+	# DHCP and NTP. Anything else in the guest (resolvers, package managers, a compromised
+	# process) is rejected instead of leaking unproxied.
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oif lo accept
+		# Replies to inbound flows (Lima SSH included) and the ICMP / ICMPv6 errors of known
+		# flows (path MTU discovery, the rejects of the chains above).
+		ct state established,related accept
+		# Neighbour discovery is sent by the kernel on behalf of its gw-wan sockets: it owns
+		# no socket, so the skgid rule below can never see it.
+		meta nfproto ipv6 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept comment "ipv6-nd"
+		# Lima's user-mode network reaches the Mac's own loopback services (Gate G-ISO): replies
+		# only. The one exception is the DHCP client, which keeps the management address.
+		oifname $MGMT_IF meta skuid "systemd-network" udp dport 67 accept comment "lima-dhcp-renew"
+		oifname $MGMT_IF counter drop comment "out-lima-mgmt-blocked"
+		oifname $WAN_IF meta skgid $WAN_GROUP accept comment "gw-wan"
+		oifname $WAN_IF meta skuid $WAN_SYS_USERS accept comment "DHCP renew"
+		# NTP by port, not by user: Ubuntu's chrony starts through a root wrapper and resets
+		# its own groups, so no group drop-in reaches it (measured: its packets were rejected).
+		oifname $WAN_IF udp dport 123 counter accept comment "NTP"
+		# Into mihomo's TUN, to tailnet clients, and along the canary links: none of these
+		# leaves the VM unproxied.
+		oifname { $TUN_IF, $LAN_IF, $CANARY_IF, $TARGET_IF } accept
+		limit rate 10/minute log prefix "gw-out-drop: " level warn
+		counter reject comment "out-unproxied-reject"
+	}
+
+	chain mss_out {
+		type filter hook postrouting priority mangle; policy accept;
+		oifname { $LAN_IF, $CANARY_IF } tcp flags & syn == syn tcp option maxseg size > $CLAMP_MSS tcp option maxseg size set $CLAMP_MSS
+	}
+}

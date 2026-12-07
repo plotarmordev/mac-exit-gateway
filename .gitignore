@@ -1,0 +1,10 @@
+# Your answers and the generated secret: never shared, never committed
+.env
+.env.tmp
+
+# What setup.sh renders (holds the subscription URL and the secret) and what it builds
+rendered/
+gw-watch/target/
+
+*.secret
+.DS_Store

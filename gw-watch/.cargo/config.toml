@@ -1,0 +1,5 @@
+# Static aarch64 Linux binary from a Mac without a C cross toolchain: the musl target
+# ships its own CRT and libc; zig's bundled lld links it (brew install zig).
+[target.aarch64-unknown-linux-musl]
+linker = ".cargo/zig-ld.sh"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "target-feature=+crt-static"]

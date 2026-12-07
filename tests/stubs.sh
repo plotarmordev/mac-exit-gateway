@@ -1,0 +1,495 @@
+#!/bin/bash
+# The stand-ins for every command the kit's scripts may call besides plain text tools.
+# Each one answers like the real thing would, keeps its state in $SIM, writes one line per
+# call to $STUB_LOG and a copy of that line to $STUB_MUT when it would have changed something.
+# Nothing here reaches the real command. Sourced by test-setup.sh: make_stubs <bin> <sudobin>.
+make_stubs() {
+  local bin=$1 sudobin=$2
+  mkdir -p "$bin" "$sudobin"
+
+  cat > "$T/stub-lib.sh" <<'EOF'
+# Shared by every stub. Sourced at run time: $T, $SIM, $STUB_LOG, $STUB_MUT and $KIT are set.
+_q() {  # <name> <args...>: a call that only reads. One line, one word per tab, written at once
+  local a
+  REPLY=$1
+  shift
+  for a in "$@"; do printf -v a '\t%q' "$a"; REPLY+=$a; done
+  printf '%s\n' "$REPLY" >> "$STUB_LOG"   # at once: a wait in the background writes here too
+}
+_m() {  # a call that would change something: the same line, again in $STUB_MUT
+  _q "$@"
+  printf '%s\n' "$REPLY" >> "$STUB_MUT"
+}
+_s() { [[ -e $SIM/$1 ]]; }   # a state flag
+_vmhost_readable() {  # <path>: vmhost is another user. A file of this test user under the
+  # sandbox root $T must be readable by everyone, in folders everyone may enter.
+  local p=${1:-} d
+  [[ $p == "$T"/* && -f $p ]] || return 0
+  [[ $(stat -f %Lp "$p") == ??[4567] ]] || { echo "sudo stub: vmhost cannot read $p (mode $(stat -f %Lp "$p"))" >&2; return 1; }
+  d=$(dirname "$p")
+  while [[ $d == "$T"* ]]; do
+    [[ $(stat -f %Lp "$d") == ??[1357] ]] || { echo "sudo stub: vmhost cannot enter $d (mode $(stat -f %Lp "$d"))" >&2; return 1; }
+    [[ $d == "$T" ]] && break
+    d=$(dirname "$d")
+  done
+  return 0
+}
+EOF
+
+  # ---- sudo: every privileged call lands here. It is logged and never run; a few commands
+  # have a canned answer in $SUDOBIN or a full stub in $BIN.
+  cat > "$bin/sudo" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+name=sudo user=
+while (( $# )); do
+  case $1 in
+    -n) name="sudo -n"; shift ;;
+    -v) _q "sudo -v"; exit 0 ;;
+    -H | -A | -E | -e | -i | -k | -K | -q | -s | -S) shift ;;
+    -u | -g | -p | -C | -D | -r | -R | -T | -U) [[ $1 == -u ]] && user=$2; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+cmdline=("$@") skip=0
+base=${1##*/}
+if [[ $base == env ]]; then
+  skip=1
+  while [[ ${cmdline[skip]} == *=* ]]; do skip=$(( skip + 1 )); done
+  base=${cmdline[skip]##*/}
+fi
+reads=
+case $base in cat | test | grep | '' ) reads=1 ;; esac
+line="sudo${name#sudo}${user:+ -u $user}"
+if [[ $user == vmhost ]]; then for a in "$@"; do _vmhost_readable "$a" || exit 1; done; fi
+if [[ -x $SUDOBIN/$base ]]; then
+  if [[ -n $reads ]]; then _q "$line" "${cmdline[@]}"; else _m "$line" "${cmdline[@]}"; fi
+  exec "$SUDOBIN/$base" "${cmdline[@]:$(( skip + 1 ))}"
+fi
+if [[ -f $BIN/$base && ! -L $BIN/$base ]]; then   # a stand-in file, never a guarded real tool
+  _q "$line" "${cmdline[@]}"     # the stub behind it keeps its own bookkeeping
+  exec "$BIN/$base" "${cmdline[@]:$(( skip + 1 ))}"
+fi
+if [[ -n $reads ]]; then _q "$line" "${cmdline[@]}"; else _m "$line" "${cmdline[@]}"; fi
+exit 0
+EOF
+
+  # ---- limactl: the VM, its files and what runs inside it.
+  cat > "$bin/limactl" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+[[ ${1:-} == --tty=false ]] && shift
+case ${1:-} in
+  list)
+    _q limactl "$@"
+    if [[ ${2:-} == -q ]]; then _s vm && echo gw
+    elif _s vm_running; then printf '[{"status":"Running"}]'
+    elif _s vm; then printf '[{"status":"Stopped"}]'
+    else printf '[]'; fi ;;
+  validate) _q limactl "$@" ;;
+  sudoers)
+    _q limactl "$@"
+    echo '%vmhost ALL=(root:wheel) NOPASSWD: /bin/mkdir -m 755 -p -g vmhost /private/var/run/lima'
+    echo '%vmhost ALL=(vmhost:vmhost) NOPASSWD: /opt/socket_vmnet/bin/socket_vmnet --socket-group vmhost --vmnet-mode shared' ;;
+  create)
+    _m limactl "$@"
+    : > "$SIM/vm"
+    # The instance's lima.yaml, as Lima writes it: the same networks block as the template.
+    awk '/^networks:/{on=1;print;next} on && /^[A-Za-z_]/{exit} on && /^-/{print;next} on && /^[[:space:]]+[A-Za-z_]/{print;next}' \
+      "$([[ ${@: -1} == /Users/vmhost/exit-gateway.yaml ]] && echo "$SIM/exit-gateway.yaml" || echo "${@: -1}")" > "$SIM/lima.yaml" ;;
+  start)
+    if [[ ${2:-} == gw ]]; then
+      _m limactl "$@"
+      _s vm || { echo "limactl: instance gw does not exist" >&2; exit 1; }
+      if _s start_fails; then rm -f "$SIM/start_fails"; echo "limactl: instance gw did not start (as told)" >&2; exit 1; fi   # once
+      : > "$SIM/vm_running"
+    else _q limactl "$@"; fi ;;
+  stop) _m limactl "$@"; rm -f "$SIM/vm_running" ;;
+  delete) _m limactl "$@"; rm -rf "$SIM/vm" "$SIM/vm_running" "$SIM/lima.yaml" "$SIM/vm_ts_up" "$SIM/provisioned" ;;
+  autostart)
+    _m limactl "$@"
+    if [[ ${2:-} == enable ]]; then : > "$SIM/autostart"; else rm -f "$SIM/autostart"; fi ;;
+  cat) _q limactl "$@"; [[ ${2:-} == /Users/vmhost/.lima/gw/lima.yaml ]] && cat "$SIM/lima.yaml" 2>/dev/null ;;
+  copy)
+    _m limactl "$@"
+    src=${@: -2:1}
+    [[ ${@: -1} == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: ${@: -1}" >&2; exit 97; }
+    # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
+    [[ $src == /Users/vmhost/meg-staging/guest && -d $SIM/meg-staging ]] || { echo "limactl stub: nothing in vmhost's staging folder to copy: $src" >&2; exit 96; }
+    rm -rf "$SIM/staged" && cp -R "$SIM/meg-staging" "$SIM/staged" ;;
+  shell)
+    shift
+    [[ ${1:-} == --workdir ]] && shift 2
+    [[ ${1:-} == gw ]] && shift
+    [[ ${1:-} == sudo ]] && shift
+    if ! _s vm_running; then echo "limactl: instance gw is not running" >&2; exit 1; fi
+    cmd=${1:-} a2=${2:-} a3=${3:-}
+    case "$cmd $a2" in
+      "true ") ;;
+      "install -d" | "rm -rf") _m vm "$@" ;;
+      "bash /var/tmp/meg/guest/provision.sh")
+        _m vm "$@"
+        # What provision.sh refuses: a staged tree with something missing or empty.
+        [[ -d $SIM/staged ]] || { echo "limactl stub: nothing was staged into the VM before provision.sh" >&2; exit 95; }
+        for f in provision.sh gw-ctl gw-watch authorized_keys nftables.conf mihomo-config.yaml gw-watch.env nft-gateway.nft gw-policy.sh; do
+          [[ -s $SIM/staged/$f ]] || { echo "limactl stub: staged file missing or empty: $f" >&2; exit 94; }
+        done
+        grep -q '{{' "$SIM/staged/nftables.conf" "$SIM/staged/mihomo-config.yaml" "$SIM/staged/gw-watch.env" \
+          && { echo "limactl stub: an unreplaced token reached the VM" >&2; exit 93; }
+        sed -n 's/^define MINI_TS_IP[[:space:]]*=[[:space:]]*//p' "$SIM/staged/nftables.conf" > "$SIM/mini_in_vm"
+        : > "$SIM/provisioned" ;;
+      "tailscale status")
+        if _s vm_ts_up; then printf '{"BackendState":"Running"}'; else printf '{"BackendState":"NeedsLogin"}'; fi ;;
+      "tailscale up")
+        _m vm "$@"
+        printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubgateway000000\n\n' >&2
+        : > "$SIM/vm_ts_up" ;;
+      "tailscale ip") [[ $a3 == -4 ]] && _s vm_ts_up && echo 100.101.102.103 ;;
+      "tailscale logout") _m vm "$@"; rm -f "$SIM/vm_ts_up" ;;
+      "cat /etc/nftables.conf") printf 'define MINI_TS_IP = %s\n' "$(cat "$SIM/mini_in_vm" 2>/dev/null)" ;;
+      "cat /etc/ssh/ssh_host_ed25519_key.pub")
+        echo "ssh-ed25519 AAAASTUBHOSTKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY root@exit-gateway" ;;
+      "gw-ctl wait") [[ $a3 =~ ^[0-9]+$ ]] || { echo "limactl stub: gw-ctl wait needs a number" >&2; exit 97; }; echo 3 ;;
+      "gw-ctl nodes") printf '1 * Tokyo 01\n2   Osaka 02\n3   New York 03\n' ;;
+      "gw-ctl select") _m vm "$@"; [[ $a3 == 2 ]] && echo "Osaka 02" ;;
+      "gw-ctl status") sed "s/MINI/$(cat "$SIM/mini_in_vm" 2>/dev/null)/" "$SIM/health.json" ;;   # MINI: the address the VM's firewall holds
+      "gw-ctl set-mini-ts-ip") _m vm "$@"; echo "$a3" > "$SIM/mini_in_vm"; echo set ;;
+      "ip -4")
+        grep -q bridged "$SIM/lima.yaml" 2>/dev/null && ! _s no_lan_ip \
+          && printf '2: lima0    inet 192.168.1.50/24 brd 192.168.1.255 scope global dynamic noprefixroute lima0\n' ;;
+      *) echo "limactl stub: unexpected command inside the VM: $*" >&2; exit 97 ;;
+    esac ;;
+  *) echo "limactl stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+
+  # ---- Tailscale on the Mac.
+  cat > "$bin/tailscale" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+case "${1:-} ${2:-}" in
+  "status --json")
+    _q tailscale "$@"
+    if _s host_ts_up; then state=Running; else state=Stopped; fi
+    peer=
+    if _s vm_ts_up; then
+      opt=false; sel=false
+      _s ts_approved && opt=true
+      _s host_uses_exit && sel=true
+      peer=',"Peer":{"mStubGateway":{"ID":"mStubGateway","HostName":"exit-gateway","Online":true,"TailscaleIPs":["100.101.102.103"],"ExitNode":'"$sel"',"ExitNodeOption":'"$opt"'}}'
+    fi
+    printf '{"Version":"1.100.0","BackendState":"%s","Self":{"HostName":"stub-mac"},"ExitNodeStatus":null%s}\n' "$state" "$peer" ;;
+  "ip -4") _q tailscale "$@"; _s host_ts_up && ! _s host_no_ip && echo 100.64.1.2 ;;
+  "up ") _m tailscale "$@"; printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubmac000000000000\n\n' >&2; : > "$SIM/host_ts_up" ;;
+  "set ") _m tailscale "$@" ;;
+  *) echo "tailscale stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/tailscaled" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+case ${1:-} in
+  install-system-daemon) _m tailscaled "$@"; mkdir -p "$SIM/loaded"; : > "$SIM/loaded/com.tailscale.tailscaled" ;;
+  uninstall-system-daemon) _m tailscaled "$@"; rm -f "$SIM/loaded/com.tailscale.tailscaled" ;;
+  *) echo "tailscaled stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+
+  # ---- Homebrew, the build tools, and the small system commands.
+  cat > "$bin/brew" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+link() { mkdir -p "$(dirname "$T/brew/$1")"; ln -sf "$T/bin/$2" "$T/brew/$1"; }
+case ${1:-} in
+  --prefix) _q brew "$@"; echo "$T/brew" ;;
+  install)
+    _m brew "$@"
+    for f in "${@:2}"; do
+      case $f in
+        lima) link bin/limactl limactl ;;
+        zig) link bin/zig zig ;;
+        rustup) link opt/rustup/bin/cargo cargo; link opt/rustup/bin/rustc rustc ;;
+        tailscale) link bin/tailscale tailscale; link bin/tailscaled tailscaled ;;
+      esac
+    done ;;
+  pin) _q brew "$@" ;;
+  *) echo "brew stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/cargo" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+case ${1:-} in
+  --version) _q cargo "$@"; echo "cargo 1.98.0 (stub)" ;;
+  build)
+    _m cargo "$@"
+    dir=$KIT/gw-watch/target/aarch64-unknown-linux-musl/release
+    mkdir -p "$dir"
+    printf '#!/bin/sh\n# a stand-in for the real watchdog binary (tests only)\n' > "$dir/gw-watch"
+    chmod 755 "$dir/gw-watch" ;;
+  *) echo "cargo stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/rustc" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+echo "rustc 1.98.0 (stub)"
+EOF
+  cat > "$bin/rustup" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q rustup "$@"
+echo "1.98.0-aarch64-apple-darwin (overridden by '$KIT/gw-watch/rust-toolchain.toml')"
+EOF
+  cat > "$bin/zig" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q zig "$@"
+echo "0.17.0"
+EOF
+  for t in git make; do
+    cat > "$bin/$t" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_m TOOL "$@"
+EOF
+    sed -i '' "s/TOOL/$t/" "$bin/$t"
+  done
+  cat > "$bin/openssl" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q openssl "$@"
+# A fixed answer, so the tests can compare: the first N bytes of an arithmetic row, as hex.
+if [[ ${1:-} == rand && ${2:-} == -hex && ${3:-} =~ ^[0-9]+$ ]]; then
+  for (( i = 0; i < $3; i++ )); do printf '%02x' $(( (i * 7 + 3) % 256 )); done
+  echo
+fi
+EOF
+  cat > "$bin/curl" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q curl "$@"   # a plain request: it reads
+url=; while (( $# )); do case $1 in http*) url=$1 ;; esac; shift; done
+case $url in
+  *gstatic*) code=$(cat "$SIM/curl_inet" 2>/dev/null || echo 204) ;;
+  *) code=$(cat "$SIM/curl_lan" 2>/dev/null || echo 204) ;;
+esac
+echo "$code"
+[[ $code != 000 ]] || exit 7   # nothing answered: as the real curl does, after printing 000
+exit 0
+EOF
+  cat > "$bin/sleep" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q sleep "$@"   # the kit's short waits do not slow the test down; a long one is kept
+if (( ${1:-0} > 10 )); then /bin/sleep "$1"; fi   # the real one: this folder's sleep is this file
+EOF
+  for t in nc open; do
+    cat > "$bin/$t" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_m TOOL "$@"
+EOF
+    sed -i '' "s/TOOL/$t/" "$bin/$t"
+  done
+  cat > "$bin/launchctl" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+mkdir -p "$SIM/loaded"
+case ${1:-} in
+  print)
+    _q launchctl "$@"
+    if _s "loaded/${2##*/}"; then printf '\tstate = running\n'; else echo "Could not find service" >&2; exit 113; fi ;;
+  bootstrap)
+    _m launchctl "$@"
+    last=${@: -1}
+    name=${last##*/}; name=${name%.plist}   # the label is the file name without .plist
+    : > "$SIM/loaded/$name"
+    if [[ $last == */io.lima-vm.daemon.gw.plist ]]; then : > "$SIM/vm_running"; fi ;;   # launchd starts the VM
+  bootout)
+    _m launchctl "$@"
+    rm -f "$SIM/loaded/${2##*/}"
+    if [[ ${2##*/} == io.lima-vm.daemon.gw ]]; then rm -f "$SIM/vm_running"; fi ;;    # and stops it
+  kickstart) _m launchctl "$@" ;;
+  *) echo "launchctl stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/networksetup" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+case ${1:-} in
+  -listallhardwareports)
+    _q networksetup "$@"
+    printf '\nHardware Port: Wi-Fi\nDevice: en1\nEthernet Address: aa:00:00:00:00:01\n\n'
+    printf 'Hardware Port: Ethernet\nDevice: en0\nEthernet Address: aa:00:00:00:00:02\n\n' ;;
+  -getmedia) _q networksetup "$@"; printf 'Current: 2500Base-T\nActive: none\n' ;;
+  -setairportpower)
+    _m networksetup "$@"
+    if [[ ${3:-} == off ]]; then : > "$SIM/wifi_off"; else rm -f "$SIM/wifi_off"; fi ;;
+  *) echo "networksetup stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/ifconfig" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q ifconfig "$@"
+case ${1:-} in
+  en0)
+    if _s en0_down; then printf 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: inactive\n'
+    else printf 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: active\n\tinet 192.168.1.37 netmask 0xffffff00 broadcast 192.168.1.255\n'; fi ;;
+  en1)
+    if _s wifi_off; then echo 'en1: flags=8963<UP,BROADCAST,SMART,RUNNING,PROMISC,SIMPLEX> mtu 1500'
+    else printf 'en1: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: active\n'; fi ;;
+  *) echo "ifconfig stub: unexpected interface: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/route" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q route "$@"
+if _s vpn_default; then echo '   interface: utun4'; else echo '   interface: en0'; fi
+EOF
+  cat > "$bin/netstat" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q netstat "$@"
+if _s vpn_default; then echo 'default            10.8.0.1            UGScg             utun4'
+else echo 'default            192.168.1.1          UGScg               en0'; fi
+EOF
+  cat > "$bin/pmset" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+case ${1:-} in
+  -g) _q pmset "$@"
+    if _s pmset_set; then echo ' sleep             0 (sleep prevented by shim)'; echo ' autorestart      1'
+    else echo ' sleep             1 (sleep prevented by shim)'; echo ' autorestart      0'; fi ;;
+  -a) _m pmset "$@"; : > "$SIM/pmset_set" ;;
+  *) echo "pmset stub: unexpected command: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$bin/fdesetup" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q fdesetup "$@"
+if _s filevault_on; then echo 'FileVault is On.'; else echo 'FileVault is Off.'; fi
+EOF
+  cat > "$bin/id" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q id "$@"
+if _s vmhost_user && [[ "${@: -1}" == vmhost ]]; then echo 'uid=504(vmhost) gid=504(vmhost) groups=504(vmhost),12(everyone),61(localaccounts)'; exit 0; fi
+echo "id: vmhost: no such user" >&2
+exit 1
+EOF
+  cat > "$bin/dscl" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_q dscl "$@"
+if [[ ${3:-} == /Groups/vmhost && ${4:-} == PrimaryGroupID ]]; then
+  if _s group_vmhost; then echo 'PrimaryGroupID: 504'; else echo "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound) - DSRecordNotFound" >&2; exit 149; fi   # as the real one
+fi
+if [[ ${3:-} == /Users && ${4:-} == UniqueID ]]; then printf 'admin            501\nsomeone         502\n'; fi
+EOF
+  for t in ssh scp rsync; do
+    cat > "$bin/$t" <<'EOF'
+#!/bin/bash
+source "$T/stub-lib.sh"
+_m TOOL "$@"
+echo "TOOL stub: the kit's install scripts never use TOOL themselves" >&2
+exit 97
+EOF
+    sed -i '' "s/TOOL/$t/g" "$bin/$t"
+  done
+
+  # ---- the canned answers behind sudo.
+  cat > "$sudobin/cat" <<'EOF'
+#!/bin/bash
+# /var/root/.ssh/id_ed25519.pub, the installed sudoers file and Lima's network list.
+case ${1:-} in
+  /var/root/.ssh/id_ed25519.pub) [[ -e $SIM/root_key ]] && echo 'ssh-ed25519 AAAASTUBPUBKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY mac-exit-gateway-canary' ;;
+  /private/etc/sudoers.d/lima) [[ -e $SIM/sudoers ]] && cat "$SIM/sudoers" ;;
+  /Users/vmhost/.lima/_config/networks.yaml) [[ -e $SIM/networks.yaml ]] && cat "$SIM/networks.yaml" ;;
+esac
+exit 0
+EOF
+  cat > "$sudobin/test" <<'EOF'
+#!/bin/bash
+# test -f <path>: true when the sandbox has the state that path stands for.
+[[ ${1:-} == -f ]] || exit 2
+case ${2:-} in
+  /var/root/.ssh/id_ed25519) [[ -e $SIM/root_key ]] ;;
+  *) false ;;
+esac
+EOF
+  cat > "$sudobin/grep" <<'EOF'
+#!/bin/bash
+# grep -q <pattern> <file>: answered from the copy the sandbox keeps of that file.
+[[ ${1:-} == -q ]] || exit 2
+case ${3:-} in
+  /private/etc/sudoers.d/lima) [[ -e $SIM/sudoers ]] && grep -q -- "$2" "$SIM/sudoers" ;;
+  /var/root/.ssh/id_ed25519.pub) [[ -e $SIM/root_key ]] ;;
+  *) exit 2 ;;
+esac
+EOF
+  cat > "$sudobin/ssh-keygen" <<'EOF'
+#!/bin/bash
+# A new key for root: ssh-keygen ... -f /var/root/.ssh/id_ed25519
+for a in "$@"; do [[ $a == /var/root/.ssh/id_ed25519 && ${prev:-} == -f ]] && : > "$SIM/root_key"; prev=$a; done
+exit 0
+EOF
+  cat > "$sudobin/tee" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+  cat > "$sudobin/install" <<'EOF'
+#!/bin/bash
+# The kit installs with explicit owners and modes; the sandbox keeps a copy of what went to
+# the places the tests look at.
+src=${@: -2:1}; dst=${@: -1}
+case $dst in
+  /private/etc/sudoers.d/lima) cp "$src" "$SIM/sudoers" ;;
+  /Users/vmhost/.lima/_config/networks.yaml) cp "$src" "$SIM/networks.yaml" ;;
+  /Users/vmhost/.lima/gw/lima.yaml) if [[ $src == */lima.yaml.before-switch ]]; then cp "$SIM/lima.yaml.before-switch" "$SIM/lima.yaml"; else cp "$src" "$SIM/lima.yaml"; fi ;;   # new, or the old one back
+  /Users/vmhost/exit-gateway.yaml) cp "$src" "$SIM/exit-gateway.yaml" ;;
+  /Library/LaunchDaemons/*) mkdir -p "$SIM/plists"; cp "$src" "$SIM/plists/${dst##*/}" ;;
+esac
+exit 0
+EOF
+  cat > "$sudobin/cp" <<'EOF'
+#!/bin/bash
+# cp -R <rendered>/guest <vmhost home>/meg-staging/ : the private staging folder of vmhost.
+# cp <lima.yaml> <lima.yaml.before-switch> : the copy the switch keeps of the old file.
+if [[ ${1:-} == -R && ${3:-} == /Users/vmhost/meg-staging/ ]]; then rm -rf "$SIM/meg-staging"; cp -R "$2" "$SIM/meg-staging"; fi
+if [[ ${2:-} == /Users/vmhost/.lima/gw/lima.yaml.before-switch ]]; then cp "$SIM/lima.yaml" "$SIM/lima.yaml.before-switch"; fi
+exit 0
+EOF
+  cat > "$sudobin/test" <<'EOF'
+#!/bin/bash
+# test -f <path>: is the file there? tailscaled's LaunchDaemon plist, root's SSH key.
+case " ${1:-} ${2:-} " in
+  " -f /Library/LaunchDaemons/com.tailscale.tailscaled.plist ") [[ -e $SIM/loaded/com.tailscale.tailscaled ]] ;;
+  " -f /var/root/.ssh/id_ed25519 ") [[ -e $SIM/root_key ]] ;;
+  *) echo "test stub: unexpected question: $*" >&2; exit 97 ;;
+esac
+EOF
+  cat > "$sudobin/rm" <<'EOF'
+#!/bin/bash
+for a in "$@"; do [[ $a == /Users/vmhost/meg-staging || $a == /Users/vmhost/meg-staging/guest ]] && rm -rf "$SIM/meg-staging"; done
+exit 0
+EOF
+  cat > "$sudobin/dscl" <<'EOF'
+#!/bin/bash
+for a in "$@"; do
+  if [[ $a == /Users/vmhost ]]; then if [[ $1 == . && ${2:-} == -create ]]; then : > "$SIM/vmhost_user"; else rm -f "$SIM/vmhost_user"; fi; fi
+done
+exit 0
+EOF
+  cat > "$sudobin/dseditgroup" <<'EOF'
+#!/bin/bash
+if [[ ${1:-} == -o && ${2:-} == create ]]; then : > "$SIM/group_vmhost"; fi
+if [[ ${1:-} == -o && ${2:-} == delete ]]; then rm -f "$SIM/group_vmhost"; fi
+exit 0
+EOF
+  chmod 755 "$bin"/* "$sudobin"/*
+}

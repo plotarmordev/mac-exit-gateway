@@ -1,0 +1,17 @@
+# /etc/systemd/system/gw-policy.service
+[Unit]
+Description=Gateway fail-closed policy routing + canary netns, then IP forwarding on
+DefaultDependencies=no
+Requires=nftables.service
+After=nftables.service systemd-sysctl.service
+Wants=network-pre.target
+Before=network-pre.target tailscaled.service gw-mihomo.service gw-watch.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/gw/gw-policy.sh up
+ExecStop=/usr/local/lib/gw/gw-policy.sh down
+
+[Install]
+WantedBy=sysinit.target

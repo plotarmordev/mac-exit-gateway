@@ -1,0 +1,10 @@
+# The gateway pieces that go into the VM byte for byte, with the SHA-256 they had in the
+# stress lab (8 Dec 2026). test-setup.sh checks them: an edit here is a change to the verified
+# gateway, not a fix of a typo.
+0b032c80a6eee4833c8572af85d0063da9921e6794b7dfa5b651970a868d3972  guest/gw-policy.service
+6d29805b924025389201bb810ea5b37173bb39566bc5a4d1daf2616f7ae67bac  guest/gw-mihomo.service
+254a87b321613fe52bb7e1eeb72ba72016108455c1dd2c18294f9c2d21d9e120  guest/gw-watch.service
+07d3a84328feb4fd269d0574beecc7d2451ba2d99aacaee2b86b69d312c85d99  guest/gw.env
+c8ceff12e22be7e8fc4506f7b15456b559074a87c89ee3c413fd34cf508365ba  guest/networkd.conf.d/10-gateway.conf
+02d079799160f40c3225fbf3c733f2d383a5929d4670203c86b6247fc24615f9  guest/nftables.service.d/10-gateway.conf
+8a17fe5dc899989b12829345668ffb0dd1f5aba8ac6d1578410e7e0cb36c3cc9  guest/tailscaled.service.d/10-gateway.conf

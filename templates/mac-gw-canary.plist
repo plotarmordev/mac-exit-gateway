@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Mac's canary for the gateway VM: /Library/LaunchDaemons/com.mac-exit-gateway.canary.plist
+     (root:wheel 644). setup.sh renders it once the VM is on the home LAN with real addresses
+     (GW_TS_IP, GW_LAN_IP); until then the two values below are placeholders and the canary
+     script refuses to run (it exits with a "config error" line and does nothing).
+     One canary tick every 10 s, as ROOT (no UserName key): it restarts the VM with launchctl
+     and uses root's SSH key for the gateway's gwadmin account. The script is host/mac-gw-canary.sh.
+     TS: the Tailscale command line tool on this Mac. Read-only use: `status` only.
+     Log rotation: host/gateway.newsyslog.conf -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.mac-exit-gateway.canary</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/mac-exit-gateway/mac-gw-canary.sh</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>GW_TS_IP</key>
+		<string>{{GW_TS_IP}}</string>
+		<key>GW_LAN_IP</key>
+		<string>{{GW_LAN_IP}}</string>
+		<key>GW_LABEL</key>
+		<string>system/io.lima-vm.daemon.gw</string>
+		<key>TS</key>
+		<string>{{TS_CLI}}</string>
+		<key>HOST_IF</key>
+		<string>{{WIRED_IF}}</string>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StartInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/mac-gw-canary.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/mac-gw-canary.log</string>
+</dict>
+</plist>

@@ -1,0 +1,15 @@
+[package]
+name = "gw-watch"
+version = "0.3.0"
+edition = "2021"
+description = "Split-plane watchdog for the gateway micro-VM (mihomo TCP+UDP path, tailscaled LocalAPI, node failover)"
+publish = false
+
+# Zero dependencies on purpose: std only, raw syscalls declared in sys.rs and http.rs.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,572 @@
+#!/bin/bash
+# test-setup.sh: the kit's own tests. They change nothing on this Mac.
+#   ./test-setup.sh            everything (about a minute)
+#   ./test-setup.sh --fast     without cargo test and Lima's own validation
+#
+# 1. Static. Every script parses under the Terminal's own bash; every plist is valid; the
+#    gateway pieces that go into the VM are the verified ones, by checksum; no key, token or
+#    personal path is in the kit; the watchdog's unit tests pass; the host scripts' tests pass.
+# 2. The scripts, in a sandbox: a copy of the kit runs with a closed PATH in which every system
+#    command is a stand-in that only answers and logs. The dry runs must log no changing call
+#    at all; the real runs are checked command by command; no real tool may ever be handed a
+#    system path (a guard blocks and logs that).
+# 3. Before and after: the Mac's own state is the same.
+
+set -u
+KIT_SRC=$(cd "$(dirname "$0")" && pwd)
+FAST=0
+[[ ${1:-} == --fast ]] && FAST=1
+source "$KIT_SRC/tests/lib.sh"
+
+REAL_LIMACTL=$(command -v limactl 2>/dev/null || echo /opt/homebrew/bin/limactl)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mac-exit-gateway-test.XXXXXX")
+trap 'if [[ -n ${KEEP:-} ]]; then echo "the sandboxes are kept in $WORK"; else rm -rf "$WORK"; fi' EXIT
+URL='https://subscription.example.invalid/list?token=TEST'
+SEC=$(test_secret)
+L=$(printf '\t')
+count_in() { [[ $(grep -cF -- "$1" "$2") == "$3" ]]; }   # <text> <file> <n>
+plist_ok() { plutil -lint "$1" >/dev/null 2>&1; }
+# The scripts run with `set -u`: a constant that is read but never set stops an install in
+# the middle. Every capitalised name the scripts read must be assigned somewhere (names made
+# at run time, ENV_* and TPL_*, and the system's own excepted).
+defined_constants() {
+  local v
+  for v in $(grep -ohE '[$][{]?[A-Z][A-Z0-9_]{3,}' "$KIT_SRC"/lib/common.sh "$KIT_SRC"/setup.sh "$KIT_SRC"/switch-to-ethernet.sh "$KIT_SRC"/verify.sh "$KIT_SRC"/uninstall.sh "$KIT_SRC"/nodes.sh | tr -d '${' | sort -u); do
+    case $v in ENV_* | TPL_* | HOME | PATH | TMPDIR | BASH_SOURCE) continue ;; esac
+    grep -qE "(^|[[:space:]])$v=" "$KIT_SRC"/lib/common.sh "$KIT_SRC"/setup.sh "$KIT_SRC"/switch-to-ethernet.sh "$KIT_SRC"/verify.sh "$KIT_SRC"/uninstall.sh "$KIT_SRC"/nodes.sh || { echo "    read but never set: $v"; return 1; }
+  done
+}
+not_leaks() { ! leaks "$URL" "$SEC"; }
+body_hash() { sed -E 's/#.*$//' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g' | grep -v '^$' | shasum -a 256 | cut -d' ' -f1; }
+
+section() { printf '\n== %s\n' "$*"; }
+snapshot() {
+  { "$REAL_LIMACTL" list -q 2>&1 | sort
+    ls /Library/LaunchDaemons 2>&1 | sort
+    /usr/bin/id vmhost 2>&1
+    ls -d /opt/socket_vmnet 2>&1
+    ls /etc/newsyslog.d 2>&1 | sort
+    ls -d /Users/vmhost 2>&1
+  } 2>&1 | shasum -a 256 | cut -d' ' -f1
+}
+
+# ---- what the VM would report, built with the real gw-ctl's own list of needed rules ---------
+health_json() {  # <healthy | broken> <file>
+  python3 - "$1" "$2" "$KIT_SRC/guest/gw-ctl" <<'EOF'
+import importlib.machinery, importlib.util, json, sys
+kind, out, path = sys.argv[1:4]
+loader = importlib.machinery.SourceFileLoader("gwctl", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gwctl", loader))
+loader.exec_module(mod)
+good = {
+    "services": {u: "active" for u in mod.UNITS},
+    "firewall": {"loaded": True, "drop_policies": 3, "tproxy": True, "rules": {n: True for n in mod.NEEDED}},
+    "policy_rules": {"tproxy_5219": True, "failclosed_5220_v4": True, "failclosed_5220_v6": True, "unreachable_in_2022": True},
+    "forwarding": True, "default_route_devs": ["lima0"], "lan_ip": "192.168.1.50", "mini_ts_ip": "MINI",
+    "controller": {"code": 200, "nodes": 12, "node": "Tokyo 01", "open_without_secret": False},
+    "tailscale": {"backend": "Running", "online": True, "advertises_exit_node": True},
+    "gw_watch": {"heals_last_60s": 0},
+}
+if kind == "broken":
+    good["services"]["tailscaled"] = "inactive"
+    good["firewall"]["drop_policies"] = 2
+    del good["firewall"]["rules"]["gw-wan"]
+    good["controller"].update({"nodes": 0, "node": None, "open_without_secret": True})
+    good["mini_ts_ip"] = "100.9.9.9"
+json.dump(good, open(out, "w"))
+EOF
+}
+
+privacy_scan() {  # no personal path, no key or token, and only the kit's own checksums.
+  # Generated files (.env, rendered/) can hold the subscription link: they are not read, and
+  # a hit is reported by its place only, never by its content.
+  local files bad allow h re
+  files=$(cd "$KIT_SRC" && find . -type f ! -path './.git/*' ! -path './rendered/*' ! -name '.env*' \
+    ! -name '*.secret' ! -path './gw-watch/target/*' ! -name 'known-hashes.txt' ! -name 'verified-files.sha256' | sort)
+  for re in '/Users/[A-Za-z0-9_.-]+' 'BEGIN [A-Z ]*PRIVATE KEY|://[^/[:space:]]+:[^/[:space:]@]+@' \
+           '\b(sk|pk|ghp|gho|xox[bp]|tskey)[-_][A-Za-z0-9]{20,}|[?&](token|secret|key|auth|password|sig|access_token)=[A-Za-z0-9_-]{12,}'; do
+    bad=$(cd "$KIT_SRC" && grep -nHE "$re" $files | grep -v '/Users/vmhost' | cut -d: -f1,2 | tr '\n' ' ')   # -H: the name, even with one file
+    [[ -z $bad ]] || { echo "a personal path, key or token in (file:line): $bad"; return 1; }
+  done
+  allow=$(cd "$KIT_SRC" && grep -ohE '\b[0-9a-f]{40,}\b' tests/known-hashes.txt tests/verified-files.sha256 2>/dev/null | sort -u)
+  bad=
+  for h in $(cd "$KIT_SRC" && grep -ohE '\b[0-9a-f]{40,}\b' $files | sort -u); do
+    grep -qx "$h" <<< "$allow" || bad+="$h "
+  done
+  [[ -z $bad ]] || { echo "hex strings that are not a known checksum: $bad"; return 1; }
+}
+
+# ==============================================================================================
+section "1. Static"
+BEFORE=$(snapshot)
+
+for f in setup.sh switch-to-ethernet.sh verify.sh uninstall.sh nodes.sh test-setup.sh lib/common.sh \
+         tests/lib.sh tests/stubs.sh tests/guard.sh guest/provision.sh host/mac-gw-canary.sh \
+         host/link-watch.sh host/tests/test-gw-policy.sh host/tests/test-link-watch.sh host/tests/test-mac-gw-canary.sh; do
+  chk "parses under the Terminal's bash: $f" /bin/bash -n "$KIT_SRC/$f"
+done
+for f in guest/gw-policy.sh gw-watch/.cargo/zig-ld.sh; do
+  chk "parses as plain sh: $f" /bin/sh -n "$KIT_SRC/$f"
+done
+for p in "$KIT_SRC"/templates/*.plist "$KIT_SRC"/extras/*.plist; do
+  chk "valid plist: ${p##*/}" plist_ok "$p"
+done
+chk "gw-ctl parses and its helpers behave" python3 - "$KIT_SRC/guest/gw-ctl" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("gwctl", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("gwctl", loader))
+loader.exec_module(m)
+assert m.secret_in('mode: rule\nsecret: "ab12"\n') == "ab12"
+assert m.mini_ts_ip_in("define X = 1\ndefine MINI_TS_IP  = 100.64.0.99\n") == "100.64.0.99"
+assert m.with_mini_ts_ip("# c\ndefine MINI_TS_IP = 100.64.0.99\nx\n", "100.101.1.2") == "# c\ndefine MINI_TS_IP = 100.101.1.2\nx\n"
+table = """table inet gateway {
+	chain divert {
+		type filter hook prerouting priority mangle; policy accept;
+		meta l4proto tcp tproxy ip to 127.0.0.1:7893 meta mark set meta mark | 0x20 counter accept
+		ip daddr @private4 counter drop comment "lan-private-drop"
+	}
+	chain input {
+		type filter hook input priority filter; policy drop;
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lima0" meta skgid "gw-wan" counter accept comment "gw-wan"
+	}
+}
+"""
+f = m.firewall_facts(table)
+assert f == {"drop_policies": 3, "tproxy": True, "rules": {n: n in ("lan-private-drop", "gw-wan") for n in m.NEEDED}}, f
+assert m.firewall_facts("") == {"drop_policies": 0, "tproxy": False, "rules": {n: False for n in m.NEEDED}}
+assert m.lan_ip_in("2: lima0    inet 192.168.1.50/24 brd 192.168.1.255 scope global dynamic lima0\n") == "192.168.1.50"
+assert m.lan_ip_in("") is None
+assert m.pick(["a", "b c"], 2) == "b c"
+for bad in (0, 3, "x"):
+    try:
+        m.pick(["a", "b"], bad)
+        raise SystemExit("pick should refuse %r" % bad)
+    except ValueError:
+        pass
+for good, bad in (("100.64.0.99", "100.63.0.1"), ("100.127.1.2", "100.128.0.1"), ("100.100.100.101", "192.168.1.2")):
+    assert m.TAILNET_IP.match(good) and not m.TAILNET_IP.match(bad)
+EOF
+chk "the VM files that are copied byte for byte are the verified ones" shasum -a 256 -c "$KIT_SRC/tests/verified-files.sha256" --status
+chk "gw-policy.sh: the same commands as the verified one, only comments differ" test "$(body_hash "$KIT_SRC/guest/gw-policy.sh")" = 9d7984f59a639d14a8b4e0f50d5d9fce865ccab0ad0649e9a842e8ea9925c3ae
+chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_hash "$KIT_SRC/guest/sysctl-gateway.conf")" = 8679cfbafd3c03e5ae728ce5c68ecdc6d506bbcb27740470de142e253b250f2c
+chk "modules-load-gateway.conf: the same modules as the verified one" test "$(body_hash "$KIT_SRC/guest/modules-load-gateway.conf")" = df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3
+chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = 311af0018e07f8921ed62b360167c7736de4e07553f4e131e1e98a31bed0d09b
+chk "every constant the scripts use is defined (they run with set -u: a missing one stops an install)" defined_constants
+chk "no personal path, key or token in the kit; every long hex string is a known checksum" privacy_scan
+scratch=$(mktemp -d "$WORK/privacy.XXXXXX"); mkdir "$scratch/tests"; printf 'x\n' > "$scratch/README.md"
+t=NOTAREAL   # a sample token, put together at run time: then this file itself holds none
+printf 'SUBSCRIPTION_URL=https://x.example/list?token=%s%s\n' "$t" "$t" > "$scratch/.env.tmp"
+out=$(KIT_SRC="$scratch" privacy_scan 2>&1)
+chk "the privacy scan does not read .env.tmp (it can hold the link after an interrupted run)" test -z "$out"
+printf '?token=%s%s\n' "$t" "$t" >> "$scratch/README.md"
+out=$(KIT_SRC="$scratch" privacy_scan 2>&1)
+chk "a token in the kit fails the privacy scan, named by place and never printed" bash -c '[[ -n $1 ]] && grep -q "README.md:2" <<< "$1" && ! grep -q NOTAREAL <<< "$1"' _ "$out"
+rm -rf "$scratch"
+chk "every file provision.sh installs from the stage exists in the kit" bash -c '
+  for p in $(grep -o "\$SRC/[A-Za-z0-9_./-]*" "$1/guest/provision.sh" | sort -u | sed "s#\$SRC/##"); do
+    [[ -f $1/guest/$p || $p == authorized_keys || $p == gw-watch || $p == gw-watch.env || $p == mihomo-config.yaml || $p == nftables.conf ]] || { echo "missing: $p"; exit 1; }
+  done' _ "$KIT_SRC"
+for t in gw-policy link-watch mac-gw-canary; do
+  out=$(/bin/bash "$KIT_SRC/host/tests/test-$t.sh" 2>&1 | tail -1)
+  chk "host tests: $out" grep -q ", 0 failed" <<< "$out"
+done
+
+REAL_CARGO=$(command -v cargo 2>/dev/null || true)
+[[ -n $REAL_CARGO ]] || REAL_CARGO=$(ls -d "$HOME"/.rustup/toolchains/*/bin/cargo 2>/dev/null | tail -1)
+if [[ -n $REAL_CARGO && $FAST == 0 ]]; then
+  out=$(cd "$KIT_SRC/gw-watch" && CARGO_TARGET_DIR="$WORK/target" PATH="$(dirname "$REAL_CARGO"):/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$REAL_CARGO" test 2>&1 | grep -E '^test result')
+  chk "gw-watch unit tests: $out" grep -q "0 failed" <<< "$out"
+else
+  note "cargo test skipped: no Rust toolchain found"
+fi
+[[ -x $REAL_LIMACTL ]] || note "Lima's own validation skipped: limactl not found"
+
+# ==============================================================================================
+section "2a. setup.sh --dry-run on a fresh Mac (desk, Wi-Fi): the files, and no change at all"
+sandbox fresh
+answers "$URL" "" ""
+kit setup.sh --dry-run
+chk "exit 0" rc_is 0
+chk "says that it is a dry run" out_has "Dry run: nothing outside this folder is changed"
+chk "would install the tools with Homebrew" out_has "brew install -q lima"
+chk "made no changing call, touched no system path" clean
+chk "the link and the secret are never printed or passed to a command" not_leaks
+chk "made .env with mode 600" mode_is 600 "$T/repo/.env"
+chk "kept the subscription link in .env" env_has "SUBSCRIPTION_URL=$URL"
+chk "found the home network from this Mac's address" env_has "HOME_LAN=192.168.1.0/24"
+chk "kept the stage" env_has "STAGE=desk-wifi"
+chk "made the controller secret (64 hex digits)" env_has "CONTROLLER_SECRET=$SEC"
+chk "made the VM's fixed MAC" env_has "VM_MAC=52:55:55:03:0a:11"
+chk "found the wired port and its service" env_has "WIRED_IF=en0"
+chk "found the wired port and its service" env_has "WIRED_SERVICE=Ethernet"
+chk "rendered/ is private (mode 700)" mode_is 700 "$T/repo/rendered"
+chk "the mihomo config has mode 600" mode_is 600 "$(r guest/mihomo-config.yaml)"
+chk "gw-watch.env has mode 600" mode_is 600 "$(r guest/gw-watch.env)"
+chk "no rendered file holds an unreplaced token" no_token
+chk "the subscription link is in the mihomo config exactly once" count_in "$URL" "$(r guest/mihomo-config.yaml)" 1
+chk "the mihomo config is valid YAML" yaml_ok "$(r guest/mihomo-config.yaml)"
+chk "mihomo fetches the subscription itself" test "$(yaml_get 'd["proxy-providers"]["subscription"]["proxy"]' "$(r guest/mihomo-config.yaml)")" = DIRECT
+chk "the subscription link reached mihomo's provider slot" test "$(yaml_get 'd["proxy-providers"]["subscription"]["url"]' "$(r guest/mihomo-config.yaml)")" = "$URL"
+chk "the controller secret is in the mihomo config" test "$(yaml_get 'd["secret"]' "$(r guest/mihomo-config.yaml)")" = "$SEC"
+chk "the controller listens on loopback only" test "$(yaml_get 'd["external-controller"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:9090
+chk "fake-IP DNS on 127.0.0.1:1053" test "$(yaml_get 'd["dns"]["listen"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:1053
+chk "the SNI sniffer is on" test "$(yaml_get 'd["sniffer"]["enable"]' "$(r guest/mihomo-config.yaml)")" = True
+chk "loopback and 0.0.0.0/8 are rejected for clients" grep -qF -e 'IP-CIDR,0.0.0.0/8,REJECT,no-resolve' -e 'IP-CIDR,127.0.0.0/8,REJECT,no-resolve' "$(r guest/mihomo-config.yaml)"
+chk "everything else leaves through EXIT" grep -qF 'MATCH,EXIT' "$(r guest/mihomo-config.yaml)"
+chk "the watchdog gets the same secret" grep -qxF "GW_WATCH_FO_SECRET=$SEC" "$(r guest/gw-watch.env)"
+chk "the firewall settings are the verified ones (the stress lab's, with your addresses)" test "$(body_hash <(sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$(r guest/nftables.conf)"))" = f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
+chk "the firewall holds the home network" grep -qF 'define HOME_LAN    = 192.168.1.0/24' "$(r guest/nftables.conf)"
+chk "the firewall uses the placeholder for the Mac's tailnet address until it is known" grep -qF 'define MINI_TS_IP  = 100.64.0.99' "$(r guest/nftables.conf)"
+chk "and the dry run says so" out_has "placeholder 100.64.0.99"
+chk "the ruleset is in the stage too" file_has "chain output" "$(r guest/nft-gateway.nft)"
+chk "the VM file is for the desk: the shared network" file_has "- lima: shared" "$(r lima-gw.yaml)"
+chk "no MAC on the desk" file_lacks "macAddress" "$(r lima-gw.yaml)"
+chk "the system image is pinned by its checksum" file_has "digest: sha256:8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24" "$(r lima-gw.yaml)"
+chk "the VM shares nothing of the Mac" grep -qF 'plain: true' "$(r lima-gw.yaml)"
+chk "Lima's network list names the wired port" file_has "interface: en0" "$(r networks.yaml)"
+chk "Lima's network list is for the service account" file_has "group: vmhost" "$(r networks.yaml)"
+chk "the canary file has placeholders (no address known yet)" file_has "100.x.y.z" "$(r mac-gw-canary.plist)"
+chk "link-watch is set for en0" file_has "<string>en0</string>" "$(r link-watch.plist)"
+chk "every rendered plist is valid" bash -c 'plutil -lint "$1"/rendered/*.plist >/dev/null 2>&1' _ "$T/repo"
+chk "no SSH key in a dry run" file_lacks "ssh-ed25519" "$(r guest/authorized_keys)"
+if [[ -x $REAL_LIMACTL ]]; then chk "Lima itself validates the VM file (desk)" lima_validates "$(r lima-gw.yaml)" "$(r networks.yaml)"; fi
+# The plan the dry run prints.
+for p in "tailscaled install-system-daemon" "tailscale up" "limactl --tty=false sudoers" \
+         "git clone -q https://github.com/lima-vm/socket_vmnet" "dseditgroup -o create vmhost" \
+         "limactl --tty=false create" "limactl --tty=false start gw" "provision.sh" \
+         "tailscale up --advertise-exit-node" "limactl autostart enable gw --condition=boot" \
+         "launchctl bootstrap system /Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
+         "launchctl bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist" \
+         "pmset -a sleep 0" ; do
+  chk "the plan shows: $p" out_has "$p"
+done
+chk "the plan does not start the canary on Wi-Fi" out_lacks "bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+chk "and says why" out_has "canary is not started yet"
+chk "no sign-in happens in a dry run" out_lacks "Sign-in link"
+
+section "2b. setup.sh --dry-run for wired Ethernet (answers kept from .env)"
+rm -f "$T/stdin"
+kit setup.sh --dry-run --stage wired-ethernet
+chk "exit 0" rc_is 0
+chk "did not ask again" out_has "Your answers are kept from .env"
+chk "changed the stage in .env" env_has "STAGE=wired-ethernet"
+chk "the VM file is for the cable: bridged, with the fixed MAC" file_has "52:55:55:03:0a:11" "$(r lima-gw.yaml)"
+chk "bridged network" file_has "- lima: bridged" "$(r lima-gw.yaml)"
+chk "still no change at all" clean
+if [[ -x $REAL_LIMACTL ]]; then chk "Lima itself validates the VM file (cable)" lima_validates "$(r lima-gw.yaml)" "$(r networks.yaml)"; fi
+
+section "2c. Wrong answers are refused, good ones accepted"
+sandbox wizard
+answers "http://plain.example/x" "https://x.example/a b" "$URL" "192.168.5.0/24" "10.0.0.0/7" "192.168.1.37/24" "7" "2"
+kit setup.sh --dry-run
+chk "exit 0" rc_is 0
+chk "refused a link that is not https" out_has "not an https link"
+chk "refused a link with a space in it" out_has "not an https link"
+chk "took the good link" env_has "SUBSCRIPTION_URL=$URL"
+chk "refused the range Lima needs inside the Mac" out_has "range is one this kit needs"
+chk "refused something that is not a network" out_has "not a network like"
+chk "turned a typed address into its network" env_has "HOME_LAN=192.168.1.0/24"
+chk "refused a stage that does not exist" out_has "Type 1 or 2"
+chk "took stage 2" env_has "STAGE=wired-ethernet"
+chk "nothing changed" clean
+# --ask: the three questions again, with the old answers as what Return keeps.
+answers "" "" ""
+kit setup.sh --dry-run --ask
+chk "--ask with Return three times keeps every answer" rc_is 0
+chk "the link is kept" env_has "SUBSCRIPTION_URL=$URL"
+chk "the network is kept" env_has "HOME_LAN=192.168.1.0/24"
+chk "the stage is kept" env_has "STAGE=wired-ethernet"
+answers "https://new.example/other" "10.9.0.0/16" "1"
+kit setup.sh --dry-run --ask
+chk "--ask takes a new link" env_has "SUBSCRIPTION_URL=https://new.example/other"
+chk "--ask takes a new network" env_has "HOME_LAN=10.9.0.0/16"
+chk "--ask takes a new stage" env_has "STAGE=desk-wifi"
+chk "still nothing changed" clean
+sandbox vpn
+: > "$T/sim/vpn_default"
+answers "https://vpn.example/sub"
+kit setup.sh --dry-run
+chk "a VPN default route: the network is asked for, not guessed" out_has "Home network:"
+sandbox vpn
+: > "$T/sim/vpn_default"
+answers "https://vpn.example/sub" "10.1.0.0/16" ""
+kit setup.sh --dry-run
+chk "the typed network is taken" env_has "HOME_LAN=10.1.0.0/16"
+sandbox closed
+kit setup.sh --dry-run
+chk "no input at all: stops with a way out, changes nothing" rc_is 1
+chk "says why" out_has "no answer came in"
+chk "wrote no .env" test ! -e "$T/repo/.env"
+chk "nothing changed" clean
+sandbox badsecret
+printf 'SUBSCRIPTION_URL=%s\nHOME_LAN=192.168.1.0/24\nSTAGE=desk-wifi\nCONTROLLER_SECRET=not-a-secret\n' "$URL" > "$T/repo/.env"
+kit setup.sh --dry-run
+chk "a damaged secret in .env is replaced by a fresh one" env_has "CONTROLLER_SECRET=$SEC"
+
+section "2d. setup.sh for real (desk, Wi-Fi): every command, in its order"
+sandbox live
+installed
+health_json healthy "$T/sim/health.json"
+answers "$URL" "" ""
+kit setup.sh --yes
+chk "exit 0" rc_is 0
+chk "no real tool was handed a system path" guarded
+chk "the link and the secret are never printed or passed to a command" not_leaks
+chk "the VM is there, running, provisioned, on the tailnet" test -f "$T/sim/vm" -a -f "$T/sim/vm_running" -a -f "$T/sim/provisioned" -a -f "$T/sim/vm_ts_up"
+chk "this Mac is on the tailnet" test -f "$T/sim/host_ts_up"
+chk "Lima's sudoers file was installed" file_has "%vmhost" "$T/sim/sudoers"
+chk "Lima's network list was installed" file_has "interface: en0" "$T/sim/networks.yaml"
+chk "the VM's boot daemon file was installed" file_has "/Users/vmhost/.lima" "$T/sim/plists/io.lima-vm.daemon.gw.plist"
+chk "link-watch's daemon file was installed" file_has "<string>en0</string>" "$T/sim/plists/com.mac-exit-gateway.link-watch.plist"
+chk "the private staging folder was removed again" test ! -e "$T/sim/meg-staging"
+chk "root's key was made for the canary" test -f "$T/sim/root_key"
+chk "only the public half went into the VM, usable from the home LAN only" file_has 'from="192.168.1.0/24",restrict ssh-ed25519 AAAASTUBPUBKEY' "$T/sim/staged/authorized_keys"
+chk "the watchdog binary was built and staged" test -x "$T/sim/staged/gw-watch"
+chk "the staged tree has no secret in a readable file: mihomo config is 600" mode_is 600 "$T/sim/staged/mihomo-config.yaml"
+chk ".env has this Mac's tailnet address" env_has "MINI_TS_IP=100.64.1.2"
+chk ".env has the gateway's tailnet address" env_has "GW_TS_IP=100.101.102.103"
+chk ".env remembers that it made the account and the helper" env_has "CREATED_VMHOST=1"
+chk ".env remembers that it made the helper" env_has "INSTALLED_SOCKET_VMNET=1"
+chk "on Wi-Fi there is no LAN address yet" env_lacks "GW_LAN_IP"
+chk "the canary file now knows the gateway's tailnet address" file_has "<string>100.101.102.103</string>" "$(r mac-gw-canary.plist)"
+chk "the canary was not started on Wi-Fi" log_lacks "bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+chk "two sign-ins happened: this Mac, then the gateway" out_has "stubmac000000000000"
+chk "the gateway's sign-in link was shown" out_has "stubgateway000000"
+chk "the friend is told to approve the exit node" out_has "Approve the exit node"
+chk "the admin console was opened" log_has "open${L}https://login.tailscale.com/admin/machines"
+chk "the check at the end was green" out_has "All green"
+chk "no argument sent into the VM contains a space" bash -c '! grep "^vm" "$1" | grep -q "\\\\"' _ "$T/stub.log"
+chk "the commands ran in this order" log_order \
+  "sudo -v" "tailscaled${L}install-system-daemon" "tailscale${L}up" "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" \
+  "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost" "git${L}clone" "make${L}-C" "limactl${L}--tty=false${L}sudoers" "sudo${L}install${L}-o${L}root${L}-m${L}440" \
+  "limactl${L}--tty=false${L}validate" "limactl${L}--tty=false${L}create${L}--name${L}gw" "limactl${L}--tty=false${L}start${L}gw" \
+  "limactl${L}--tty=false${L}copy${L}-r" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up${L}--advertise-exit-node" \
+  "limactl${L}--tty=false${L}stop${L}gw" "limactl${L}autostart${L}enable${L}gw" \
+  "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
+  "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist" "pmset${L}-a"
+chk "the gateway was staged into the VM before its installer ran" log_order "limactl${L}--tty=false${L}copy" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh"
+chk "the VM was logged into Tailscale after the installer" log_order "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up"
+chk "the group is made before its number is read (a missing group must not stop the install)" log_order "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost${L}PrimaryGroupID${L}504"
+chk "nothing from the private rendered/ folder is handed to vmhost (it could not read it)" bash -c '! grep " -u vmhost" "$1" | grep -q "/rendered/"' _ "$T/stub.log"
+if [[ -d /Applications/Tailscale.app ]]; then   # only on a Mac that has the app (this one does)
+  before=$(mut_size)
+  answers y n
+  kit setup.sh
+  chk "the installed Tailscale app is named" out_has "The Tailscale app is installed"
+  chk "answering no to it stops the install" rc_is 1
+  chk "and it says what to do" out_has "Quit the Tailscale app and run setup.sh again"
+  chk "nothing was changed by that" same_mut "$before"
+fi
+sed -i '' '/^MINI_TS_IP=/d' "$T/repo/.env"
+: > "$T/sim/host_no_ip"
+before=$(mut_size)
+kit setup.sh --yes
+chk "a real install stops when this Mac's Tailscale address cannot be read" rc_is 1
+chk "and says so" out_has "Tailscale address could not be read"
+chk "before anything was changed" same_mut "$before"
+rm -f "$T/sim/host_no_ip"
+answers y y
+kit setup.sh
+chk "\"y\" at Install now? goes on (without --yes)" rc_is 0
+answers "" ""
+kit setup.sh
+chk "Return takes the default there (yes)" rc_is 0
+
+section "2e. setup.sh again: everything is there, nothing is made twice"
+kit setup.sh --yes
+chk "exit 0" rc_is 0
+chk "the account is not made twice" log_count "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" 1
+chk "the VM is not made twice" log_count "limactl${L}--tty=false${L}create${L}--name${L}gw" 1
+chk "this Mac signs in once" log_line_count "tailscale${L}up" 1
+chk "the gateway signs in once" log_line_count "vm${L}tailscale${L}up${L}--advertise-exit-node" 1
+chk "the key is made once" log_count "sudo${L}ssh-keygen${L}-q" 1
+chk "it says the user exists" out_has "user vmhost exists"
+chk "it says the VM exists" out_has "VM gw exists"
+chk "it says the network is set" out_has "the VM's network is set (desk-wifi)"
+chk "it says the sudoers file is current" out_has "Lima's sudoers file is up to date"
+
+section "2f. setup.sh --stage wired-ethernet moves an existing gateway to the cable"
+kit setup.sh --yes --stage wired-ethernet
+chk "exit 0" rc_is 0
+chk "the VM's file now has the bridged network with the fixed MAC" file_has "52:55:55:03:0a:11" "$T/sim/lima.yaml"
+chk "the old file is kept" file_has "- lima: shared" "$T/sim/lima.yaml.before-switch"
+chk ".env has the gateway's LAN address" env_has "GW_LAN_IP=192.168.1.50"
+chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
+chk "the canary was started with both addresses" file_has "<string>100.101.102.103</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
+chk "the VM's host key went into root's list for SSH" log_has "sudo${L}tee${L}-a${L}/var/root/.ssh/known_hosts"
+chk "the canary daemon was loaded" log_has "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+
+section "2g. verify.sh"
+before=$(mut_size)
+kit verify.sh --dry-run
+chk "dry run: exit 0" rc_is 0
+chk "dry run: only the offline part" out_has "Offline result"
+chk "dry run: changes nothing" same_mut "$before"
+: > "$T/sim/ts_approved"
+kit verify.sh
+chk "healthy gateway: exit 0" rc_is 0
+chk "all green" out_has "All green"
+chk "the exit-node approval was seen" out_has "Tailscale approved the gateway as exit node"
+chk "the subscription shows its nodes" out_has "your subscription is loaded (12 nodes"
+chk "the firewall checks are there" out_has "3 chains with policy drop"
+chk "a real request went through the gateway" out_has "the internet works through the gateway's exit node"
+chk "verify only reads: no changing call" same_mut "$before"
+: > "$T/sim/host_uses_exit"
+kit verify.sh
+chk "this Mac on its own exit node is a fault" rc_is 1
+chk "and says why" out_has "does not use its own gateway as exit node"
+rm -f "$T/sim/host_uses_exit"
+health_json broken "$T/sim/health.json"
+echo 000 > "$T/sim/curl_inet"
+kit verify.sh
+chk "a broken gateway: exit 1" rc_is 1
+chk "the stopped service is named" out_has "[FAIL] tailscaled is active"
+chk "the open firewall is named" out_has "[FAIL] the firewall is loaded and fail-closed"
+chk "the missing nodes are named" out_has "[FAIL] no node loaded from your subscription"
+chk "the missing internet is named" out_has "no internet through the gateway's exit node"
+health_json healthy "$T/sim/health.json"
+rm -f "$T/sim/curl_inet"
+: > "$T/sim/filevault_on"
+kit verify.sh
+chk "FileVault on is a note, not a fault" rc_is 0
+chk "and is explained" out_has "FileVault is on"
+rm -f "$T/sim/filevault_on"
+rm -f "$T/sim/vm_running"
+kit verify.sh
+chk "a stopped VM is a fault" rc_is 1
+chk "and is named" out_has "[FAIL] the VM is running"
+: > "$T/sim/vm_running"
+
+section "2h. nodes.sh"
+kit nodes.sh --dry-run
+before=$(mut_size)
+chk "dry run: exit 0" rc_is 0
+kit nodes.sh --list
+chk "lists the nodes" out_has "Tokyo 01"
+chk "lists all of them" out_has "New York 03"
+chk "and marks the one in use" out_has "1 * Tokyo 01"
+chk "--list changes nothing" same_mut "$before"
+answers "2"
+kit nodes.sh
+chk "picked node 2" log_has "vm${L}gw-ctl${L}select${L}2"
+chk "and says so" out_has "The exit node is now: Osaka 02"
+answers ""
+kit nodes.sh
+chk "Return keeps the node" out_has "Kept."
+answers "x"
+kit nodes.sh
+chk "no number: refused" rc_is 1
+rm -f "$T/sim/vm_running"
+kit nodes.sh
+chk "VM off: refused" rc_is 1
+: > "$T/sim/vm_running"
+rm -f "$T/stdin"
+
+section "2i. switch-to-ethernet.sh, on a gateway that was set up on Wi-Fi"
+sandbox switch
+installed
+health_json healthy "$T/sim/health.json"
+answers "$URL" "" ""
+kit setup.sh --yes
+chk "the gateway was set up on Wi-Fi first" rc_is 0
+before=$(wc -c < "$T/stub-mut.log" | tr -d ' ')
+kit switch-to-ethernet.sh --yes --dry-run
+chk "dry run: exit 0" rc_is 0
+chk "dry run: prints the plan" out_has "Dry run: nothing outside this folder is changed"
+chk "dry run: the plan shows the network change" out_has "limactl --tty=false stop gw"
+chk "dry run: the plan shows the canary" out_has "launchctl bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+chk "dry run: the plan shows the Wi-Fi question" out_has "networksetup -setairportpower"
+chk "dry run: changes nothing" test "$(wc -c < "$T/stub-mut.log" | tr -d ' ')" = "$before"
+chk "dry run: .env is not changed" env_has "STAGE=desk-wifi"
+# The VM does not come back with the new network: the old file goes back, the VM under its daemon.
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/start_fails"
+kit switch-to-ethernet.sh --yes
+chk "VM not back with the new network: exit 1" rc_is 1
+chk "and it says so" out_has "The move to Ethernet failed"
+chk "the VM's file has the old network again" file_has "- lima: shared" "$T/sim/lima.yaml"
+chk "the stage stays Wi-Fi" env_has "STAGE=desk-wifi"
+chk "old file back and daemon loaded, after the failed start" log_order "limactl${L}--tty=false${L}start${L}gw" "lima.yaml.before-switch" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
+chk "none of the later steps ran" log_lacks "setairportpower"
+# The VM is up but gets no address on the home LAN: the same way back.
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/no_lan_ip"
+kit switch-to-ethernet.sh --yes
+chk "no address on the home LAN: exit 1" rc_is 1
+chk "and it says so" out_has "no address on the home LAN"
+chk "the VM's file has the old network again" file_has "- lima: shared" "$T/sim/lima.yaml"
+chk "the stage stays Wi-Fi" env_has "STAGE=desk-wifi"
+chk "old file back and daemon loaded, after the missing address" log_order "limactl${L}--tty=false${L}start${L}gw" "lima.yaml.before-switch" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
+chk "none of the later steps ran" log_lacks "setairportpower"
+rm -f "$T/sim/no_lan_ip"
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+kit switch-to-ethernet.sh --dry-run --keep-wifi
+chk "--keep-wifi: the plan has no Wi-Fi question" out_lacks "setairportpower"
+answers y n
+kit switch-to-ethernet.sh
+chk "exit 0" rc_is 0
+chk "the stage is stored" env_has "STAGE=wired-ethernet"
+chk "the gateway's LAN address was found" env_has "GW_LAN_IP=192.168.1.50"
+chk "the VM's file now has the bridged network with the fixed MAC" file_has "52:55:55:03:0a:11" "$T/sim/lima.yaml"
+chk "the old file is kept" file_has "- lima: shared" "$T/sim/lima.yaml.before-switch"
+chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
+chk "answering n to the Wi-Fi question leaves the Wi-Fi on" log_lacks "setairportpower"
+chk "daemon unloaded, old file kept, file changed, VM started, then under its daemon again, then the canary" log_order "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw" "lima.yaml.before-switch" "lima.yaml.new" "limactl${L}--tty=false${L}start${L}gw" "limactl${L}--tty=false${L}stop${L}gw" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+LOG_FROM=0
+kit switch-to-ethernet.sh --yes
+chk "a second run is fine" rc_is 0
+chk "nothing to change then" out_has "the VM's network is set (wired-ethernet)"
+chk "the Wi-Fi is switched off when asked for" log_has "networksetup${L}-setairportpower${L}en1${L}off"
+: > "$T/sim/en0_down"
+kit switch-to-ethernet.sh --yes --dry-run
+chk "no cable: refuses" rc_is 1
+chk "and says why" out_has "no link"
+rm -f "$T/sim/en0_down"
+sandbox nosetup
+kit switch-to-ethernet.sh --yes --dry-run
+chk "without setup.sh first: refuses" rc_is 1
+chk "and says why" out_has "Run ./setup.sh first"
+
+section "2j. uninstall.sh"
+T=$WORK/switch
+rm -f "$T/stdin"
+before=$(wc -c < "$T/stub-mut.log" | tr -d ' ')
+kit uninstall.sh --dry-run --yes
+chk "dry run: exit 0" rc_is 0
+chk "dry run: changes nothing" test "$(wc -c < "$T/stub-mut.log" | tr -d ' ')" = "$before"
+chk "dry run: .env stays" test -f "$T/repo/.env"
+answers "no"
+kit uninstall.sh
+chk "a wrong confirmation removes nothing" rc_is 1
+chk "and says so" out_has "Nothing was removed"
+chk "the answers are still there" test -f "$T/repo/.env"
+answers "remove"
+kit uninstall.sh
+chk "exit 0" rc_is 0
+chk "the canary daemon is unloaded" log_has "launchctl${L}bootout${L}system/com.mac-exit-gateway.canary"
+chk "the VM's boot daemon is unloaded" log_has "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw"
+chk "the VM is deleted" log_has "limactl${L}--tty=false${L}delete${L}-f${L}gw"
+chk "the VM is gone" test ! -e "$T/sim/vm"
+chk "Lima's sudoers file is removed" log_has "sudo${L}rm${L}-f${L}/private/etc/sudoers.d/lima"
+chk "the service account is removed" log_has "sudo${L}dscl${L}.${L}-delete${L}/Users/vmhost"
+chk "its group too" log_has "sudo${L}dseditgroup${L}-o${L}delete${L}vmhost"
+chk "the canary's key is removed" log_has "sudo${L}rm${L}-f${L}/var/root/.ssh/id_ed25519"
+chk "the answers (.env) are deleted" test ! -e "$T/repo/.env"
+chk "rendered/ is deleted" test ! -e "$T/repo/rendered"
+chk "the power settings and Tailscale stay, and it says how to remove them" out_has "tailscaled uninstall-system-daemon"
+chk "no real tool was handed a system path" guarded
+
+# ==============================================================================================
+section "3. This Mac"
+chk "no real tool was ever handed a system path (all sandboxes)" bash -c '! cat "$WORK"/*/guard.log 2>/dev/null | grep -q .'
+chk "ssh and scp were never called by the install scripts" bash -c '! grep -l "^ssh\|^scp" "$WORK"/*/stub.log 2>/dev/null | grep -q .'
+chk "the Mac's own state is the same as before (Lima VMs, LaunchDaemons, service account, helper, newsyslog)" test "$(snapshot)" = "$BEFORE"
+
+printf '\n== Result: %d passed, %d failed, %d notes\n' "$PASSED" "$FAILED" "$NOTES"
+(( FAILED == 0 ))

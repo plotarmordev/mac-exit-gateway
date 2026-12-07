@@ -1,0 +1,5 @@
+# The Rust toolchain gw-watch is built and tested with (installed by rustup on first use), and
+# the target of the binary that runs in the VM: a static Linux build made on the Mac.
+[toolchain]
+channel = "1.98.0"
+targets = ["aarch64-unknown-linux-musl"]

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Optional. Copy to ~/Library/LaunchAgents/com.mac-exit-gateway.login-lock.plist of your
+     account and load it with:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mac-exit-gateway.login-lock.plist
+     Only needed if you turn on automatic login (System Settings, Users &amp; Groups) so the Mac
+     shows a desktop after a power cut with nobody there: auto-login leaves an unlocked desktop.
+     This agent puts the displays to sleep 5 s after every login; with Lock Screen set to
+     "require password immediately" (System Settings, Lock Screen) the session is then locked.
+     The gateway itself needs none of this: all of its parts start before anyone logs in.
+     Check by hand: log out and back in; the screen locks within 10 s. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.mac-exit-gateway.login-lock</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>sleep 5; exec /usr/bin/pmset displaysleepnow</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/com.mac-exit-gateway.login-lock.log</string>
+	<key>StandardErrorPath</key>
+	<string>/tmp/com.mac-exit-gateway.login-lock.log</string>
+</dict>
+</plist>

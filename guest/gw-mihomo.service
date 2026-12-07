@@ -1,0 +1,23 @@
+# /etc/systemd/system/gw-mihomo.service
+[Unit]
+Description=mihomo (TCP via TPROXY :7893, UDP via TUN Meta, LAN proxy :7890)
+Requires=nftables.service gw-policy.service
+After=nftables.service gw-policy.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/mihomo -d /etc/gw/mihomo
+# The UDP and fake-IP routes into the TUN die with the device: re-attach on every (re)start.
+ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route
+Group=gw-wan
+# Soft heap target (800 MB of the 2.0 GB VM): the GC works harder near it instead of the kernel
+# OOM-killing mihomo or tailscaled. GOGC=200 halves GC CPU while below it (lab: 4 vCPU bursts).
+Environment=GOMEMLIMIT=800000000 GOGC=200
+Restart=always
+RestartSec=0.1
+LimitNOFILE=1048576
+# No MemoryMax: a cgroup cap wedged mihomo under a 5k burst in v1 (socket memory is
+# charged to the unit: alive, "active", path dead). A global OOM kill + restart recovers.
+
+[Install]
+WantedBy=multi-user.target

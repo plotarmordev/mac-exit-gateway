@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- /Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist (root:wheel 644). setup.sh
+     renders it from this file. Logs every change of the wired Ethernet link (up/down,
+     1000 vs 2500Base-T, address) every 30 s to LINK_LOG. Read-only: it never bounces the port.
+     The script is host/link-watch.sh. Log rotation: host/gateway.newsyslog.conf -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.mac-exit-gateway.link-watch</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/mac-exit-gateway/link-watch.sh</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>LINK_IF</key>
+		<string>{{WIRED_IF}}</string>
+		<key>LINK_SERVICE</key>
+		<string>{{WIRED_SERVICE}}</string>
+		<key>LINK_LOG</key>
+		<string>/var/log/link-watch.log</string>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StartInterval</key>
+	<integer>30</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/link-watch.err</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/link-watch.err</string>
+</dict>
+</plist>

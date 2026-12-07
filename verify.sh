@@ -1,0 +1,144 @@
+#!/bin/bash
+# verify.sh answers one question: is the gateway healthy? It prints a checklist with [ OK ],
+# [NOTE] and [FAIL] lines and changes nothing. Exit code 0 when nothing failed.
+#   ./verify.sh            the real checks (read-only; sudo asks once for the Mac password)
+#   ./verify.sh --dry-run  only the offline checks, and what else would be checked
+# Run it after setup.sh, after a power cut, or whenever something seems wrong.
+
+source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
+
+while (( $# )); do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    -h | --help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1 (try --help)" ;;
+  esac
+  shift
+done
+
+PASSED=0 FAILED=0 WARNED=0
+pass() { ok "$1"; PASSED=$(( PASSED + 1 )); }
+fail() { bad "$1"; FAILED=$(( FAILED + 1 )); }
+soft() { note "$1"; WARNED=$(( WARNED + 1 )); }
+# check <what> <bash condition>: pass or fail
+check() { if eval "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
+mode() { stat -f %Lp "$1" 2>/dev/null || echo none; }
+TS_CLI=$BREW_PREFIX/bin/tailscale
+env_load
+
+title "Offline: this folder"
+if [[ -r $ENV_FILE ]]; then pass "the answers are kept in .env"; else fail ".env is missing: run ./setup.sh first"; fi
+check ".env is readable by you only (mode 600)" '[[ $(mode "$ENV_FILE") == 600 ]]'
+if [[ -d $RENDERED ]]; then
+  check "rendered/ is a private folder (mode 700)" '[[ $(mode "$RENDERED") == 700 ]]'
+  check "no rendered file holds an unreplaced {{...}} token" '! grep -rq "{{" "$RENDERED"'
+  check "the mihomo config carries the subscription link" 'grep -q "^ *url: \"https://" "$RENDERED/guest/mihomo-config.yaml"'
+  check "the files with secrets have mode 600" '[[ $(mode "$RENDERED/guest/mihomo-config.yaml") == 600 && $(mode "$RENDERED/guest/gw-watch.env") == 600 ]]'
+  check "the rendered LaunchDaemon files are valid" 'plutil -lint "$RENDERED"/*.plist'
+  check "the firewall rules are the verified ones (nothing edited)" "[[ \$(nft_hash \"$RENDERED/guest/nft-gateway.nft\") == $GOLDEN_RULESET ]]"
+  check "the firewall settings are the verified ones (only your two addresses differ)" "[[ \$(defines_hash \"$RENDERED/guest/nftables.conf\") == $GOLDEN_DEFINES ]]"
+else
+  soft "no rendered/ folder yet (./setup.sh --dry-run makes one without changing anything)"
+fi
+
+if (( DRY )); then
+  say "Would also check (all read-only): this Mac's Tailscale, the exit-node approval, the"
+  say "boot daemons, the power settings, the VM with its firewall, watchdog and subscription,"
+  say "and a real request through the gateway."
+  title "Offline result: $PASSED ok, $WARNED notes, $FAILED failed"
+  exit $(( FAILED > 0 ))
+fi
+
+title "This Mac"
+sudo -v || die "verify.sh only reads, but some of it needs the Mac password once."
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/mac-exit-gateway.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+sudo -n "$TS_CLI" status --json > "$TMP/ts.json" 2>/dev/null || true
+ts() { json "$1" < "$TMP/ts.json" 2>/dev/null || true; }
+backend=$(ts 'd.get("BackendState")')
+check "Tailscale on this Mac is running" '[[ $backend == Running ]]'
+mini=$(sudo -n "$TS_CLI" ip -4 2>/dev/null | head -1 || true)
+check "this Mac has a tailnet address ($mini)" 'is_tailnet_ip "$mini"'
+gwts=${ENV_GW_TS_IP:-}
+if [[ -n $gwts ]]; then
+  selected=$(ts "\"yes\" if any(p.get(\"ExitNode\") and \"$gwts\" in (p.get(\"TailscaleIPs\") or []) for p in (d.get(\"Peer\") or {}).values()) else \"\"")
+  check "this Mac does not use its own gateway as exit node (that would cut it off)" '[[ -z $selected ]]'
+  offered=$(ts "any(p.get(\"ExitNodeOption\") for p in (d.get(\"Peer\") or {}).values() if \"$gwts\" in (p.get(\"TailscaleIPs\") or []))")
+  if [[ $offered == True ]]; then pass "Tailscale approved the gateway as exit node"
+  else soft "the gateway is not an exit node option yet: Tailscale admin console, machine \"exit-gateway\", Edit route settings, Use as exit node"; fi
+else
+  soft "the gateway has no tailnet address yet (setup.sh did not finish)"
+fi
+loaded() { as_root_q launchctl print "system/$1" | grep -q 'state ='; }
+check "the gateway's boot daemon is loaded (the VM comes back after a power cut)" 'loaded "$LIMA_LABEL"'
+check "link-watch is loaded" 'loaded "$LINKWATCH_LABEL"'
+if [[ -n ${ENV_GW_LAN_IP:-} ]]; then check "the canary is loaded" 'loaded "$CANARY_LABEL"'; fi
+check "the Mac restarts by itself after a power cut (pmset autorestart 1)" 'pmset -g | grep -q "autorestart *1"'
+check "the Mac never sleeps (pmset sleep 0)" 'pmset -g | grep -Eq "^[[:space:]]+sleep +0( |$)"'
+if fdesetup status 2>/dev/null | grep -q "FileVault is Off"; then pass "FileVault is off: the Mac boots alone after a power cut"
+else soft "FileVault is on: after a power cut the Mac waits at its login screen for a password, and the gateway starts only after that"; fi
+if [[ ${ENV_STAGE:-} == wired-ethernet ]]; then check "the wired port $ENV_WIRED_IF has a link" 'link_active "$ENV_WIRED_IF"'; fi
+
+title "The gateway VM"
+check "the VM is running" 'vm_running'
+gw_q gw-ctl status > "$TMP/gw.json" || true
+gj() { json "$1" < "$TMP/gw.json" 2>/dev/null || true; }
+if [[ -z $(gj 'len(d)') ]]; then
+  fail "the VM does not answer (gw-ctl status gave nothing): wait a minute and run again"
+else
+  for u in nftables gw-policy gw-mihomo gw-watch tailscaled; do
+    state=$(gj "d[\"services\"].get(\"$u\")")
+    check "$u is active" '[[ $state == active ]]'
+  done
+  drops=$(gj 'd["firewall"]["drop_policies"]')
+  check "the firewall is loaded and fail-closed (3 chains with policy drop)" '[[ $drops == 3 ]]'
+  tproxy=$(gj 'd["firewall"]["tproxy"]')
+  check "every client connection is diverted into mihomo (the TPROXY rule)" '[[ $tproxy == True ]]'
+  missing=$(gj '",".join(k for k, v in d["firewall"]["rules"].items() if not v)')
+  check "every rule of the verified firewall is present" '[[ -z $missing ]]'
+  rules=$(gj 'all(d["policy_rules"].values())')
+  check "the fail-closed policy routes exist" '[[ $rules == True ]]'
+  fwd=$(gj 'd["forwarding"]')
+  check "IP forwarding is on" '[[ $fwd == True ]]'
+  devs=$(gj '",".join(d["default_route_devs"])')
+  check "only the uplink has a default route" '[[ $devs == lima0 ]]'
+  ctrl=$(gj '[d["controller"]["code"], d["controller"]["open_without_secret"]]')
+  check "mihomo's controller answers only with the secret" '[[ $ctrl == "[200, False]" ]]'
+  nodes=$(gj 'd["controller"]["nodes"]')
+  node=$(gj 'd["controller"]["node"]')
+  if [[ ${nodes:-0} -ge 1 ]]; then pass "your subscription is loaded ($nodes nodes; exit node: $node)"
+  else fail "no node loaded from your subscription: check the link (./setup.sh --ask) or the internet line"; fi
+  inmini=$(gj 'd["mini_ts_ip"]')
+  check "the firewall knows this Mac's tailnet address ($mini)" '[[ -n $mini && $inmini == "$mini" ]]'
+  tsback=$(gj 'd["tailscale"]["backend"]')
+  tson=$(gj 'd["tailscale"]["online"]')
+  tsadv=$(gj 'd["tailscale"]["advertises_exit_node"]')
+  check "tailscaled inside the VM runs" '[[ $tsback == Running ]]'
+  check "the gateway is online in your tailnet" '[[ $tson == True ]]'
+  check "the gateway advertises itself as exit node" '[[ $tsadv == True ]]'
+  heals=$(gj 'd["gw_watch"]["heals_last_60s"]')
+  if [[ ${heals:-0} == 0 ]]; then pass "the watchdog had nothing to heal in the last minute"
+  else soft "the watchdog healed $heals time(s) in the last minute (journalctl -u gw-watch inside the VM shows why)"; fi
+fi
+
+title "Through the gateway"
+proxy=${ENV_GW_LAN_IP:-${ENV_GW_TS_IP:-}}
+path="home LAN"
+[[ $proxy == "${ENV_GW_TS_IP:-}" ]] && path=tailnet
+if [[ -z $proxy ]]; then
+  fail "no gateway address is known yet, so nothing was sent through it"
+else
+  code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 --proxy "http://$proxy:7890" http://198.19.254.254:7/canary || true)   # 000 when nothing answers
+  check "the gateway's proxy answers over the $path path" '[[ $code == 204 ]]'
+  code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 --proxy "http://$proxy:7890" http://www.gstatic.com/generate_204 || true)
+  if [[ $code == 204 ]]; then pass "the internet works through the gateway's exit node"
+  else fail "no internet through the gateway's exit node (HTTP ${code}): pick another node with ./nodes.sh"; fi
+fi
+
+title "Result: $PASSED ok, $WARNED notes, $FAILED failed"
+if (( FAILED > 0 )); then
+  say "Logs: this Mac   /var/log/mac-gw-canary.log  and  /var/log/link-watch.log"
+  say "      the VM     sudo -H -u $VMHOST limactl shell $VM sudo journalctl -u gw-policy -u gw-mihomo -u tailscaled -u nftables"
+  exit 1
+fi
+say "All green. [NOTE] lines are things to know, not faults."

@@ -1,0 +1,11 @@
+# /etc/sudoers.d/gwadmin in the gateway VM (owner root:root, mode 440; check with: visudo -c -f gwadmin).
+# The account the Mac's canary (host/mac-gw-canary.sh) uses over LAN ssh, key auth
+# only. Exactly what that canary does, with exact arguments, and nothing else: no shell, no
+# wildcard, no way to edit a file or run an arbitrary command.
+#   - its heal ladder: `tailscale debug rebind`, `systemctl restart tailscaled`
+#   - its pre-heal snapshot (read-only): service states, routing rules, the TPROXY chain,
+#     the last gw-watch lines
+# Paths are Ubuntu 26.04's (`command -v ip nft journalctl systemctl tailscale` to confirm).
+gwadmin ALL=(root) NOPASSWD: /usr/bin/tailscale debug rebind, /usr/bin/systemctl restart tailscaled, /usr/bin/systemctl is-active tailscaled gw-mihomo gw-watch gw-policy, /usr/bin/ip rule show, /usr/bin/ip route show table 2022, /usr/bin/ip route show default, /usr/sbin/nft list chain inet gateway divert, /usr/bin/journalctl -u gw-watch -n 12 --no-pager
+# The guest's own admin (a human, with the password): everything, for installs and repairs.
+# gwadmin ALL=(ALL) ALL

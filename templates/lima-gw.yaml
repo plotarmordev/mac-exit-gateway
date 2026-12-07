@@ -1,0 +1,32 @@
+# The gateway VM. setup.sh renders this file for the stage you chose (.env: STAGE) and uses it
+# to create the VM (`limactl create`); switch-to-ethernet.sh changes the `networks:` block of
+# the VM's own lima.yaml later.
+#
+#   desk-wifi:       networks: lima shared   macOS shares its Wi-Fi with the VM (NAT)
+#   wired-ethernet:  networks: lima bridged  the VM sits on the home LAN with its own address
+#
+# Apple Virtualization.framework guest: 4 vCPU, 2.0 GB of memory, 8 GB disk, no GPU.
+# plain: no host folder is mounted, no port forwarding, no containerd. Nothing of the Mac is
+# visible inside the VM. The image is pinned by its SHA-256: Lima refuses any other file.
+arch: aarch64
+vmType: vz
+cpus: 4
+# memory is an exact byte count: 1,999,634,432 bytes = 2.0 GB. (Virtualization.framework only
+# accepts multiples of 1,048,576 bytes, and Lima reads "2GB" as 2.147 GB.)
+memory: 1999634432
+disk: 8589934592
+plain: true
+mounts: []
+propagateProxyEnv: false
+hostname: exit-gateway
+user:                         # the account inside the VM that limactl signs in as
+  name: vmhost
+images:
+- location: https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-arm64.img
+  arch: aarch64
+  digest: sha256:8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24
+networks:
+{{VM_NETWORK}}
+ssh:
+  forwardAgent: false
+  forwardX11: false

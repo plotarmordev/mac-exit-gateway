@@ -1,0 +1,85 @@
+#!/bin/bash
+# uninstall.sh removes the gateway from this Mac completely.
+#   ./uninstall.sh --dry-run   prints what would be removed
+#   ./uninstall.sh             asks for a confirmation, then removes everything
+#   ./uninstall.sh --yes       no confirmation
+# It removes: the system services and their scripts, the VM with everything inside it (the
+# subscription link too), Lima's sudoers file, the network helper and the service account
+# (when setup.sh made them), log rotation, and this folder's .env and rendered/.
+# Homebrew packages, the power settings and Tailscale on this Mac stay; the end of the run says
+# how to remove those too.
+
+source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
+
+while (( $# )); do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    --yes) YES=1 ;;
+    -h | --help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1 (try --help)" ;;
+  esac
+  shift
+done
+
+title "Remove the gateway from this Mac"
+env_load
+if (( ! DRY )) && (( ! YES )); then
+  say "This removes the gateway for good: the VM and everything inside it, the system"
+  say "services, the service account $VMHOST and the answers in this folder (.env)."
+  ask r "Type  remove  to continue:"
+  [[ $r == remove ]] || die "Nothing was removed."
+fi
+if (( DRY )); then
+  note "Dry run: nothing on this Mac is changed. Every command is printed instead."
+else
+  sudo -v || die "Removing the gateway needs your Mac password."
+fi
+
+say "-- the system services"
+for label in "$CANARY_LABEL" "$LINKWATCH_LABEL" "$LIMA_LABEL"; do
+  as_root launchctl bootout "system/$label" 2>/dev/null || true
+  as_root rm -f "$DAEMONS/$label.plist"
+done
+as_root rm -rf "$LIBEXEC" "$NEWLOG"
+as_root rm -rf /var/log/mac-gw-canary.log /var/log/link-watch.log /var/log/link-watch.err \
+  /var/db/mac-gw-canary /var/db/link-watch
+
+say "-- the VM (with the subscription link and all settings inside it)"
+if vm_running; then gw tailscale logout >/dev/null 2>&1 || true; fi   # the gateway leaves your tailnet
+if vm_exists; then
+  lima stop "$VM" >/dev/null 2>&1 || true
+  lima delete -f "$VM"
+fi
+as_root env LIMA_HOME="$VMHOST_HOME/.lima" "$BREW_PREFIX/bin/limactl" autostart disable "$VM" 2>/dev/null || true
+as_root rm -f "$DAEMONS/$LIMA_LABEL.plist"
+
+say "-- Lima's sudoers file and the network helper"
+if as_root_q grep -q "^%$VMHOST " "$LIMA_SUDOERS"; then as_root rm -f "$LIMA_SUDOERS"; fi
+if [[ -f /opt/socket_vmnet/installed-by-mac-exit-gateway ]]; then as_root rm -rf /opt/socket_vmnet; fi
+
+say "-- the service account $VMHOST and its folder"
+if id "$VMHOST" >/dev/null 2>&1; then
+  if [[ ${ENV_CREATED_VMHOST:-} == 1 ]]; then
+    as_root dscl . -delete "/Users/$VMHOST"
+    as_root rm -rf "$VMHOST_HOME"
+    as_root dseditgroup -o delete "$VMHOST"
+  else
+    note "$VMHOST was not made by setup.sh (no note in .env), so it stays. Remove it by hand in System Settings if you want."
+  fi
+fi
+say "-- the canary's SSH key on root's account"
+if as_root_q grep -q 'mac-exit-gateway-canary$' /var/root/.ssh/id_ed25519.pub; then
+  as_root rm -f /var/root/.ssh/id_ed25519 /var/root/.ssh/id_ed25519.pub
+fi
+
+say "-- the answers in this folder (.env and rendered/)"
+if (( DRY )); then say "Would delete $ENV_FILE and $RENDERED"; else rm -rf "$RENDERED" "$ENV_FILE"; fi
+
+title "Done"
+if (( DRY )); then say "That is the whole plan. Run  ./uninstall.sh  without --dry-run to do it."; exit 0; fi
+say "The gateway is gone. These things stay on purpose; remove them by hand if you want:"
+say "  - Homebrew packages:     brew uninstall lima zig rustup tailscale"
+say "  - Tailscale on this Mac: sudo $BREW_PREFIX/bin/tailscaled uninstall-system-daemon"
+say "                          and remove this Mac in the Tailscale admin console"
+say "                          (the gateway \"exit-gateway\" is listed there until you delete it)"
+say "  - Power settings:        System Settings, Energy (the Mac never sleeps and restarts after a power cut)"

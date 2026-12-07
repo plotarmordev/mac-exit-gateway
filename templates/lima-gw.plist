@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The gateway VM at boot: /Library/LaunchDaemons/io.lima-vm.daemon.gw.plist (root:wheel 644).
+     setup.sh renders it from this file and installs it over the plist `limactl autostart enable`
+     writes (Lima 2.3.0), keeping the label. Differences from Lima's own template: ProcessType
+     Interactive (Lima writes Background, which lets macOS throttle and page out the gateway),
+     Nice -10, HOME set (system LaunchDaemons do not get one, and Go's os.UserHomeDir() needs
+     it). Kept from Lima's template: KeepAlive {SuccessfulExit: false}, so `limactl stop gw`
+     (exit 0) is final and never fights a respawn. Runs as vmhost. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.lima-vm.daemon.gw</string>
+	<key>UserName</key>
+	<string>vmhost</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>LIMA_HOME</key>
+		<string>/Users/vmhost/.lima</string>
+		<key>HOME</key>
+		<string>/Users/vmhost</string>
+		<key>PATH</key>
+		<string>{{BREW_PREFIX}}/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{BREW_PREFIX}}/bin/limactl</string>
+		<string>start</string>
+		<string>gw</string>
+		<string>--foreground</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Nice</key>
+	<integer>-10</integer>
+	<key>WorkingDirectory</key>
+	<string>/Users/vmhost/.lima/gw</string>
+	<key>StandardOutPath</key>
+	<string>/Users/vmhost/.lima/gw/launchd.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/vmhost/.lima/gw/launchd.stderr.log</string>
+</dict>
+</plist>

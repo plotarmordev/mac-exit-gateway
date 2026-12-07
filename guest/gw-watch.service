@@ -1,0 +1,21 @@
+# /etc/systemd/system/gw-watch.service
+[Unit]
+Description=gw-watch split-plane watchdog (mihomo path 1 s, tailscaled 2 s, node failover 5 s)
+After=gw-policy.service gw-mihomo.service tailscaled.service
+Wants=gw-mihomo.service
+StartLimitIntervalSec=0
+
+[Service]
+# Production knobs (failover nodes, controller secret) live here, never in git. The file is
+# optional: with it missing, gw-watch runs on its shipped defaults (node failover off).
+EnvironmentFile=-/etc/gw/gw-watch.env
+# The shipped 1 s cadence is the tested one (frozen mihomo back in about 6 s). Do not shorten it
+# to the 300 ms lab flags: under real load they SIGKILLed a healthy mihomo.
+ExecStart=/usr/local/bin/gw-watch
+Restart=always
+RestartSec=1
+# Out of memory, the watchdog is the last thing the kernel may kill.
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

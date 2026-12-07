@@ -1,0 +1,33 @@
+# /etc/netplan/99-gateway.yaml in the gateway VM (Ubuntu, netplan >= 0.104, systemd-networkd backend).
+# gw has two NICs (Lima vz):
+#   eth0   Lima's user-mode network. It leads to the Mac host's own loopback services (Gate
+#          G-ISO): SSH management only. It gets neither a default route nor DNS, so nothing in
+#          the guest resolves or routes through the Mac's network. nft-gateway.nft closes the rest.
+#   lima0  the bridged home-LAN/uplink NIC: the only way to the internet. DHCP for the address
+#          (reserve it on the router), never its DNS or NTP: the guest resolves through mihomo
+#          only (deploy/resolved.conf.d/ or deploy/unbound.conf.d/).
+# ignore-carrier (= networkd ConfigureWithoutCarrier=yes): the link is configured even while the
+# carrier is gone (router reboot, or the mini booting before the router after a power cut), and it
+# keeps its address: the default route comes straight back with the next DHCP renew instead of
+# waiting for a full rediscovery. Nothing in the guest can bring the route back on its own.
+# Check after installing: netplan generate && grep ConfigureWithoutCarrier /run/systemd/network/*
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: true
+      dhcp4-overrides:
+        use-routes: false
+        use-dns: false
+        use-ntp: false
+      dhcp6: false
+      accept-ra: false
+      optional: true
+    lima0:
+      dhcp4: true
+      dhcp4-overrides:
+        use-dns: false
+        use-ntp: false
+      dhcp6: false
+      accept-ra: false
+      ignore-carrier: true

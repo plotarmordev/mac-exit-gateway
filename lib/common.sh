@@ -1,0 +1,481 @@
+#!/bin/bash
+# Shared helpers for setup.sh, switch-to-ethernet.sh, verify.sh, uninstall.sh and nodes.sh.
+# Sourced, never run on its own.
+#
+# Rules every script in this kit follows:
+#   - a command that changes the Mac goes through `run`: a dry run (--dry-run) only prints it
+#   - nothing privileged happens outside `sudo`, so a stubbed sudo stops all of it
+#   - the subscription URL and the controller secret are never printed and never appear as a
+#     command argument: they travel only inside files with mode 600
+#   - sizes are decimal (GB / MB)
+#   - everything sent into the VM through `limactl shell` has space-free arguments, so the
+#     words cannot be re-split on the way in
+
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ENV_FILE=$REPO/.env
+RENDERED=$REPO/rendered
+DRY=0
+YES=0
+
+# The names this kit uses. The firewall, the units and the scripts all quote them.
+VM=gw
+VMHOST=vmhost
+VMHOST_HOME=/Users/$VMHOST
+LIMA_LABEL=io.lima-vm.daemon.gw
+CANARY_LABEL=com.mac-exit-gateway.canary
+LINKWATCH_LABEL=com.mac-exit-gateway.link-watch
+LIMA_SUDOERS=/private/etc/sudoers.d/lima
+LIBEXEC=/usr/local/libexec/mac-exit-gateway
+DAEMONS=/Library/LaunchDaemons
+NEWLOG=/etc/newsyslog.d/mac-exit-gateway.conf
+SOCKET_VMNET=/opt/socket_vmnet/bin/socket_vmnet
+SOCKET_VMNET_COMMIT=7160c755b3c298f02d8d5d1f1290c4d69a6f26fd   # lima-vm/socket_vmnet v1.2.2
+WATCH_BIN=$REPO/gw-watch/target/aarch64-unknown-linux-musl/release/gw-watch
+PLACEHOLDER_TS_IP=100.x.y.z        # and 192.0.2.1 for the LAN: what host/mac-gw-canary.sh refuses
+PLACEHOLDER_LAN_IP=192.0.2.1
+
+# The keys .env can hold. SUBSCRIPTION_URL, HOME_LAN and STAGE are the answers to the three
+# questions; the scripts fill in the rest.
+ENV_KEYS=(SUBSCRIPTION_URL HOME_LAN STAGE CONTROLLER_SECRET VM_MAC WIRED_IF WIFI_IF WIRED_SERVICE
+  MINI_TS_IP GW_TS_IP GW_LAN_IP CREATED_VMHOST INSTALLED_SOCKET_VMNET)
+
+# ---- output ---------------------------------------------------------------------------------
+if [ -t 1 ]; then
+  C_OK=$'\033[32m' C_BAD=$'\033[31m' C_NOTE=$'\033[33m' C_HEAD=$'\033[1m' C_OFF=$'\033[0m'
+else
+  C_OK= C_BAD= C_NOTE= C_HEAD= C_OFF=
+fi
+title() { printf '\n%s== %s ==%s\n' "$C_HEAD" "$*" "$C_OFF"; }
+ok()    { printf '  %s[ OK ]%s %s\n' "$C_OK" "$C_OFF" "$*"; }
+bad()   { printf '  %s[FAIL]%s %s\n' "$C_BAD" "$C_OFF" "$*"; }
+note()  { printf '  %s[NOTE]%s %s\n' "$C_NOTE" "$C_OFF" "$*"; }
+warn()  { printf '  %s[WARN]%s %s\n' "$C_NOTE" "$C_OFF" "$*"; }
+say()   { printf '  %s\n' "$*"; }
+die()   { printf '\n%sStopped:%s %s\n' "$C_BAD" "$C_OFF" "$*" >&2; exit 1; }
+
+# run <command...>: executes the command. A dry run only prints it.
+run() {
+  if (( DRY )); then
+    printf '      + %s\n' "$*"
+  else
+    "$@"
+  fi
+}
+# as_root <command...>: the same through sudo.
+as_root() { run sudo "$@"; }
+# as_root_q <command...>: a read-only question through sudo -n (never a password prompt; a
+# dry run asks it too). Its exit status is the command's own.
+as_root_q() { sudo -n "$@" 2>/dev/null; }
+
+# A long install asks for the Mac password at most once: sudo's ticket is kept alive.
+sudo_keepalive_start() {
+  (( DRY )) && return 0
+  ( while true; do sudo -n -v 2>/dev/null || exit; sleep 50; done ) &
+  SUDO_KEEPALIVE=$!
+}
+sudo_keepalive_stop() { [[ -n ${SUDO_KEEPALIVE:-} ]] && kill "$SUDO_KEEPALIVE" 2>/dev/null || true; }
+
+# ---- .env -----------------------------------------------------------------------------------
+env_load() {
+  local key val
+  for key in "${ENV_KEYS[@]}"; do printf -v "ENV_$key" '%s' ''; done
+  [[ -r $ENV_FILE ]] || return 0
+  while IFS='=' read -r key val || [[ -n $key ]]; do
+    [[ $key =~ ^[A-Z_]+$ && " ${ENV_KEYS[*]} " == *" $key "* ]] || continue
+    printf -v "ENV_$key" '%s' "$val"
+  done < "$ENV_FILE"
+}
+
+# env_save: writes the known keys to .env with mode 600.
+env_save() {
+  ( umask 077
+    local key name out=''
+    for key in "${ENV_KEYS[@]}"; do
+      name=ENV_$key
+      if [[ -n ${!name} ]]; then out+="$key=${!name}"$'\n'; fi
+    done
+    printf '%s' "$out" > "$ENV_FILE.tmp"
+    mv -f "$ENV_FILE.tmp" "$ENV_FILE"
+  ) || die "cannot write $ENV_FILE"
+  chmod 600 "$ENV_FILE"
+}
+
+# ---- questions ------------------------------------------------------------------------------
+# ask <variable> <prompt> [default]: one line of input. ask_secret does not echo what is typed.
+ask() {
+  local __v=$1 __p=$2 __d=${3:-} __reply
+  if [[ -n $__d ]]; then printf '  %s [%s]: ' "$__p" "$__d"; else printf '  %s: ' "$__p"; fi
+  IFS= read -r __reply || die "no answer came in (input is closed). Run this in Terminal, or put the value into .env and run again."
+  printf -v "$__v" '%s' "${__reply:-$__d}"
+}
+ask_secret() {
+  local __v=$1 __p=$2 __reply
+  printf '  %s ' "$__p"
+  IFS= read -r -s __reply || die "no answer came in (input is closed). Run this in Terminal, or put the value into .env and run again."
+  printf '\n'
+  printf -v "$__v" '%s' "$__reply"
+}
+confirm() {  # <question>: yes with --yes, or when the answer is y / yes / empty
+  local __r
+  (( YES )) && return 0
+  ask __r "$1" "y"
+  case $__r in [Yy] | [Yy][Ee][Ss]) return 0 ;; esac
+  return 1
+}
+
+# ---- templates ------------------------------------------------------------------------------
+# The template values, key and value in two lists (bash 3.2, the Terminal's shell, has no
+# keyed lists).
+TPL_KEYS=() TPL_VALS=()
+# tpl_set <key> <value>
+tpl_set() {
+  local i
+  for (( i = 0; i < ${#TPL_KEYS[@]}; i++ )); do
+    if [[ ${TPL_KEYS[i]} == "$1" ]]; then TPL_VALS[i]=$2; return 0; fi
+  done
+  TPL_KEYS+=("$1")
+  TPL_VALS+=("$2")
+}
+# render <template> <destination> <mode>: copies the template with every {{KEY}} replaced by
+# its value. Refuses a result that still holds a {{...}} token or that would be created empty.
+render() {
+  local tpl=$1 dest=$2 mode=$3 line i
+  [[ -r $tpl ]] || die "template missing: $tpl"
+  mkdir -p "$(dirname "$dest")"
+  ( umask 077; : > "$dest" )
+  while IFS= read -r line || [[ -n $line ]]; do
+    for (( i = 0; i < ${#TPL_KEYS[@]}; i++ )); do
+      [[ ${TPL_VALS[i]} == *'{{'* ]] && die "value of ${TPL_KEYS[i]} may not contain '{{'"
+      line=${line//"{{${TPL_KEYS[i]}}}"/${TPL_VALS[i]}}
+    done
+    [[ $line == *'{{'* || $line == *'}}'* ]] && die "unreplaced {{...}} token in $tpl: a value is missing"
+    printf '%s\n' "$line"
+  done < "$tpl" > "$dest"
+  [[ -s $dest ]] || die "$dest was rendered empty"
+  chmod "$mode" "$dest"
+}
+# stage <source> <destination> <mode>: copies a file into rendered/ with that mode.
+stage() { mkdir -p "$(dirname "$2")"; ( umask 077; cp "$1" "$2" ); chmod "$3" "$2"; }
+
+# ---- addresses ------------------------------------------------------------------------------
+ip_to_int() { local a b c d; IFS=. read -r a b c d <<< "$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+is_ipv4() {
+  local o
+  [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  for o in ${1//./ }; do (( o <= 255 )) || return 1; done
+  return 0
+}
+# cidr4_network <a.b.c.d/n>: the network address of that prefix (a /8 to a /30), or nothing.
+cidr4_network() {
+  local ip=${1%/*} n=${1#*/} i m=0 first
+  is_ipv4 "$ip" && [[ $n =~ ^[0-9]{1,2}$ ]] && (( n >= 8 && n <= 30 )) || return 1
+  for (( i = 0; i < n; i++ )); do m=$(( m | 1 << (31 - i) )); done
+  first=$(( $(ip_to_int "$ip") & m ))
+  echo "$(( (first >> 24) & 255 )).$(( (first >> 16) & 255 )).$(( (first >> 8) & 255 )).$(( first & 255 ))/$n"
+}
+# cidr4_range <cidr>: "first last" as integers.
+cidr4_range() {
+  local ip=${1%/*} n=${1#*/} i m=0 first
+  for (( i = 0; i < n; i++ )); do m=$(( m | 1 << (31 - i) )); done
+  first=$(( $(ip_to_int "$ip") & m ))
+  echo "$first $(( first | (m ^ 0xFFFFFFFF) ))"
+}
+# Ranges this kit itself uses (Lima's two networks, mihomo's fake-IP range, the canary links,
+# the tailnet): a home LAN must not overlap any of them.
+CIDR4_RESERVED=(0.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 192.168.5.0/24 192.168.105.0/24 198.18.0.0/15 224.0.0.0/4)
+cidr4_free() {
+  local c a z x y
+  read -r a z <<< "$(cidr4_range "$1")"
+  for c in "${CIDR4_RESERVED[@]}"; do
+    read -r x y <<< "$(cidr4_range "$c")"
+    (( a > y || x > z )) || return 1
+  done
+  return 0
+}
+is_tailnet_ip() { [[ $1 =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; }
+
+# A subscription URL: https, URL characters only (no quotes or spaces: it is placed into a
+# quoted YAML value as it is), at most 2048 characters.
+SUBSCRIPTION_RE='^https://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'
+subscription_ok() { [[ $1 =~ $SUBSCRIPTION_RE && ${#1} -le 2048 && $1 != *'{{'* ]]; }
+# url_shape <url>: how a URL may be shown: what kind of link it is, not the link.
+url_shape() { printf 'https link, %d characters' "${#1}"; }
+
+# ---- tools ----------------------------------------------------------------------------------
+BREW_PREFIX=$(brew --prefix 2>/dev/null || echo /opt/homebrew)
+LIMACTL=$(command -v limactl 2>/dev/null || echo "$BREW_PREFIX/bin/limactl")
+# find_cargo: a rustup-managed cargo, so the toolchain pinned in gw-watch/rust-toolchain.toml is used.
+find_cargo() {
+  local c
+  for c in "$(command -v cargo 2>/dev/null || true)" "$BREW_PREFIX/bin/cargo" "$BREW_PREFIX/opt/rustup/bin/cargo" "$HOME/.cargo/bin/cargo"; do
+    if [[ -n $c && -x $c ]]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+# ensure_brew <formula> <test command...>: installs the formula with Homebrew when the test fails.
+ensure_brew() {
+  local formula=$1
+  shift
+  if "$@" >/dev/null 2>&1; then return 0; fi
+  say "Homebrew installs $formula (the first time takes a few minutes)"
+  run brew install -q "$formula"
+  (( DRY )) && return 0
+  "$@" >/dev/null 2>&1 || die "$formula did not install (run: brew install $formula)"
+}
+
+# ---- the Mac's own network ------------------------------------------------------------------
+# lan_detect: "<interface> <address> <prefix length>" of the Mac's wired or Wi-Fi network, or nothing.
+lan_detect() {
+  local iface ip mask m n
+  iface=$(route -n get default 2>/dev/null | awk '$1=="interface:" {print $2; exit}' || true)
+  [[ $iface == en* ]] || iface=$(netstat -rn -f inet 2>/dev/null | awk '$1=="default" && $NF ~ /^en[0-9]+$/ {print $NF; exit}' || true)
+  [[ $iface == en* ]] || return 1
+  read -r ip mask <<< "$(ifconfig "$iface" 2>/dev/null | awk '$1=="inet" {print $2, $4; exit}')"
+  is_ipv4 "${ip:-}" && [[ ${mask:-} =~ ^0x[0-9a-fA-F]{8}$ ]] || return 1
+  m=$(( 16#${mask#0x} ))
+  n=0
+  while (( n < 32 && (m & (1 << (31 - n))) )); do n=$(( n + 1 )); done
+  echo "$iface $ip $n"
+}
+# hw_port <"Ethernet"|"Wi-Fi">: the device (en0, en1, ...) of that hardware port, or nothing.
+hw_port() {
+  networksetup -listallhardwareports 2>/dev/null | awk -v want="$1" '
+    $1=="Hardware" && $2=="Port:" { port=$0; sub(/^Hardware Port: /, "", port) }
+    $1=="Device:" { if (port==want) { print $2; exit } }'
+}
+# hw_service <device>: the name networksetup uses for the service on that device, or nothing.
+hw_service() {
+  networksetup -listallhardwareports 2>/dev/null | awk -v dev="$1" '
+    $1=="Hardware" && $2=="Port:" { port=$0; sub(/^Hardware Port: /, "", port) }
+    $1=="Device:" && $2==dev { print port; exit }'
+}
+link_active() { [[ $(ifconfig "$1" 2>/dev/null | awk '$1=="status:" {print $2; exit}') == active ]]; }
+
+# ---- JSON -----------------------------------------------------------------------------------
+# json <expression>: evaluates a Python expression on the JSON read from stdin (`d` is the
+# document). Accepts one object or an array of them.
+json() {
+  python3 -c 'import json, sys
+raw = sys.stdin.read().lstrip()
+if not raw:
+    d = None
+elif raw[0] == "[":
+    d = json.loads(raw)
+else:
+    d = json.loads(raw.split("\n", 1)[0])
+v = eval(sys.argv[1])
+print("" if v is None else v)' "$1"
+}
+
+# ---- the VM ---------------------------------------------------------------------------------
+# Everything that touches the VM runs as its owner. *_q variants are read-only questions.
+as_vmhost() { run sudo -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
+lima() { as_vmhost "$LIMACTL" --tty=false "$@"; }
+# as_vmhost_q: the same as $VMHOST. Its exit status is the command's own.
+as_vmhost_q() { sudo -n -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@" 2>/dev/null; }
+lima_q() { as_vmhost_q "$LIMACTL" --tty=false "$@"; }
+# gw <command...>: one command as root inside the VM (space-free arguments only).
+gw() { lima shell --workdir / "$VM" sudo "$@"; }
+gw_q() { lima_q shell --workdir / "$VM" sudo "$@"; }
+# vmhost_file <rendered file> <path in $VMHOST's home>: rendered/ is private to the admin user
+# who runs this kit, so $VMHOST cannot read from there. Root copies the file out and makes it
+# $VMHOST's. For files without secrets only.
+vmhost_file() { as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$1" "$2"; }
+
+vm_exists() { local n; while read -r n; do [[ $n == "$VM" ]] && return 0; done < <(lima_q list -q); return 1; }
+vm_running() { [[ $(lima_q list --json "$VM" | json '(d[0] if isinstance(d, list) else d)["status"]' 2>/dev/null || true) == Running ]]; }
+# vm_wait_ready: until a command runs inside the VM (the first boot also sets the VM up).
+vm_wait_ready() {
+  local i
+  for (( i = 0; i < 150; i++ )); do
+    if lima_q shell --workdir / "$VM" true >/dev/null 2>&1; then return 0; fi
+    (( i == 0 )) && say "Waiting for the VM to boot..."
+    sleep 4
+  done
+  return 1
+}
+# The `networks:` block of the VM's Lima file for a stage (see templates/lima-gw.yaml).
+vm_network_block() {  # <stage> <mac>
+  if [[ $1 == wired-ethernet ]]; then
+    printf -- '- lima: bridged\n  macAddress: "%s"\n' "$2"
+  else
+    printf -- '- lima: shared\n'
+  fi
+}
+# lima_net_block: the `networks:` block as it stands in the VM's own lima.yaml (header line
+# first), or nothing. A top-level key starts at the left edge with a letter.
+lima_net_block() {
+  lima_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | awk '
+    /^networks:/ { on = 1; print; next }
+    on && /^[A-Za-z_]/ { exit }
+    on && /^-/ { print; next }
+    on && /^[[:space:]]+[A-Za-z_]/ { print; next }'
+}
+# yaml_with_block <yaml> <block file>: the YAML with its `networks:` block replaced by the
+# block (appended at the end when the file has none).
+yaml_with_block() {
+  awk -v blk="$2" '
+    /^networks:/ { print "networks:"; while ((getline line < blk) > 0) print line; skip = 1; seen = 1; next }
+    skip && /^[A-Za-z_]/ { skip = 0 }
+    skip { next }
+    { print }
+    END { if (!seen) { print "networks:"; while ((getline line < blk) > 0) print line } }' "$1"
+}
+# vm_ensure_networks <block>: the VM's Lima file gets exactly this `networks:` block. The VM
+# stops while the file changes and starts again. Should it not come back, the old file is
+# restored, the VM runs under its boot daemon as before, and 1 is returned.
+vm_ensure_networks() {
+  local want=$1 cur
+  cur=$(lima_net_block | sed 1d || true)   # without the header line, like `want`
+  [[ -n $cur ]] || die "cannot read the VM's lima.yaml"
+  if [[ $cur == "$want" ]]; then ok "the VM's network is set ($ENV_STAGE)"; return 0; fi
+  say "The VM's network changes: it stops for a moment and starts again."
+  as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true   # no respawn meanwhile
+  if vm_running; then lima stop "$VM" || lima stop -f "$VM" || true; fi
+  as_vmhost cp "$VMHOST_HOME/.lima/$VM/lima.yaml" "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch"
+  printf '%s\n' "$want" > "$RENDERED/networks.block"
+  lima_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | yaml_with_block - "$RENDERED/networks.block" > "$RENDERED/lima.yaml.new"
+  grep -q '^networks:' "$RENDERED/lima.yaml.new" || die "the new lima.yaml has no networks block"
+  vmhost_file "$RENDERED/lima.yaml.new" "$VMHOST_HOME/.lima/$VM/lima.yaml"
+  (( DRY )) && return 0
+  if lima start "$VM" && vm_wait_ready; then return 0; fi
+  warn "The VM did not come back with the new network. Its old network file is restored."
+  vm_restore_network || true
+  return 1
+}
+# vm_restore_network: the VM's Lima file from before the last change goes back, and the VM
+# runs under its boot daemon again.
+vm_restore_network() {
+  vmhost_file "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch" "$VMHOST_HOME/.lima/$VM/lima.yaml"
+  vm_under_daemon
+}
+# vm_under_daemon: the VM is stopped and started by its boot daemon, as after a boot of the Mac.
+vm_under_daemon() {
+  if vm_running; then lima stop "$VM" || lima stop -f "$VM" || true; fi
+  as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true
+  as_root launchctl bootstrap system "$DAEMONS/$LIMA_LABEL.plist"
+  (( DRY )) && return 0
+  vm_wait_ready
+}
+# vm_lan_ip: the VM's IPv4 address on its uplink NIC (lima0), or nothing while it has none.
+vm_lan_ip() { sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' <<< "$(gw_q ip -4 -o addr show dev lima0)" | head -1; }
+
+# ---- files this kit renders ----------------------------------------------------------------
+# render_all: fills rendered/ from the answers in .env (TS_CLI must be set by the caller).
+render_all() {
+  tpl_set BREW_PREFIX "$BREW_PREFIX"
+  tpl_set HOME_LAN "$ENV_HOME_LAN"
+  tpl_set MINI_TS_IP "$ENV_MINI_TS_IP"
+  tpl_set CONTROLLER_SECRET "$ENV_CONTROLLER_SECRET"
+  tpl_set SUBSCRIPTION_URL "$ENV_SUBSCRIPTION_URL"
+  tpl_set VM_NETWORK "$(vm_network_block "$ENV_STAGE" "$ENV_VM_MAC")"
+  tpl_set TS_CLI "$TS_CLI"
+  tpl_set WIRED_IF "$ENV_WIRED_IF"
+  tpl_set WIRED_SERVICE "$ENV_WIRED_SERVICE"
+  tpl_set GW_TS_IP "${ENV_GW_TS_IP:-$PLACEHOLDER_TS_IP}"
+  tpl_set GW_LAN_IP "${ENV_GW_LAN_IP:-$PLACEHOLDER_LAN_IP}"
+  mkdir -p "$RENDERED"
+  chmod 700 "$RENDERED"
+  render "$REPO/templates/lima-gw.yaml" "$RENDERED/lima-gw.yaml" 644
+  render "$REPO/templates/networks.yaml" "$RENDERED/networks.yaml" 644
+  render "$REPO/templates/lima-gw.plist" "$RENDERED/lima-gw.plist" 644
+  render "$REPO/templates/link-watch.plist" "$RENDERED/link-watch.plist" 644
+  render "$REPO/templates/mac-gw-canary.plist" "$RENDERED/mac-gw-canary.plist" 644
+  render "$REPO/templates/nftables.conf" "$RENDERED/guest/nftables.conf" 644
+  render "$REPO/templates/mihomo-config.yaml" "$RENDERED/guest/mihomo-config.yaml" 600
+  render "$REPO/templates/gw-watch.env" "$RENDERED/guest/gw-watch.env" 600
+}
+# stage_guest: the folder that goes into the VM: guest/ plus the watchdog binary (render_all
+# has just put the rendered files there). A dry run does not build the binary, and the
+# installer inside the VM refuses to run without it.
+stage_guest() {
+  ( umask 077; cp -R "$REPO/guest/." "$RENDERED/guest/" )
+  if [[ -x $WATCH_BIN ]]; then
+    stage "$WATCH_BIN" "$RENDERED/guest/gw-watch" 755
+  elif (( ! DRY )); then
+    die "the watchdog binary is missing: $WATCH_BIN"
+  fi
+}
+# install_daemon <rendered plist> <label>: installs a LaunchDaemon and (re)loads it.
+install_daemon() {
+  as_root install -o root -g wheel -m 644 "$1" "$DAEMONS/$2.plist"
+  as_root launchctl bootout "system/$2" 2>/dev/null || true
+  as_root launchctl bootstrap system "$DAEMONS/$2.plist"
+}
+# install_networks_sudoers: Lima's network list (both stages) in $VMHOST's Lima folder, and
+# the sudoers file that lets $VMHOST start Lima's network helper. Lima checks they match.
+install_networks_sudoers() {
+  if [[ $(as_vmhost_q cat "$VMHOST_HOME/.lima/_config/networks.yaml") != "$(cat "$RENDERED/networks.yaml")" ]]; then
+    vmhost_file "$RENDERED/networks.yaml" "$VMHOST_HOME/.lima/_config/networks.yaml"
+  fi
+  if (( DRY )); then lima sudoers; return 0; fi
+  lima sudoers > "$RENDERED/lima-sudoers"
+  chmod 644 "$RENDERED/lima-sudoers"
+  if [[ $(as_root_q cat "$LIMA_SUDOERS") != "$(cat "$RENDERED/lima-sudoers")" ]]; then
+    as_root install -o root -m 440 "$RENDERED/lima-sudoers" "$LIMA_SUDOERS"
+    ok "Lima's sudoers file installed"
+  else
+    ok "Lima's sudoers file is up to date"
+  fi
+}
+# install_canary: the Mac's canary for the VM. It signs in to the VM over SSH as root, so the
+# VM's current host key goes into root's known_hosts first. Needs ENV_GW_LAN_IP.
+install_canary() {
+  local hostkey
+  hostkey=$(gw_q cat /etc/ssh/ssh_host_ed25519_key.pub | head -1 || true)
+  (( DRY )) || [[ $hostkey == ssh-ed25519\ * ]] || die "could not read the VM's SSH host key"
+  as_root mkdir -p -m 700 /var/root/.ssh
+  as_root touch /var/root/.ssh/known_hosts
+  as_root ssh-keygen -R "$ENV_GW_LAN_IP" -f /var/root/.ssh/known_hosts
+  printf '%s %s\n' "$ENV_GW_LAN_IP" "$hostkey" > "$RENDERED/known_hosts.add"
+  as_root tee -a /var/root/.ssh/known_hosts "$RENDERED/known_hosts.add" >/dev/null   # (only its echo is dropped)
+  install_daemon "$RENDERED/mac-gw-canary.plist" "$CANARY_LABEL"
+}
+
+# ---- Tailscale login ------------------------------------------------------------------------
+# ts_login <command...>: runs `tailscale up ...`, shows the login link, opens it in the browser
+# and waits (up to 15 minutes) until it is done.
+ts_login() {
+  local out pid url waited=0
+  out=$(mktemp "${TMPDIR:-/tmp}/mac-exit-gateway.XXXXXX") || return 1
+  "$@" > "$out" 2>&1 &
+  pid=$!
+  url=
+  while (( waited < 60 )); do
+    url=$(sed -n 's#.*\(https://login.tailscale.com/[A-Za-z0-9/_-]*\).*#\1#p' "$out" | head -1)
+    [[ -n $url ]] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  if [[ -z $url ]]; then
+    wait "$pid" 2>/dev/null || true
+    cat "$out" >&2; rm -f "$out"
+    return 1
+  fi
+  say "Sign-in link: $url"
+  say "It opens in your browser now: sign in with your Tailscale account and click Connect."
+  open "$url" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && (( waited < 900 )); do sleep 2; waited=$(( waited + 2 )); done
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null; rm -f "$out"; return 1; fi
+  wait "$pid" 2>/dev/null || { tail -5 "$out" >&2; rm -f "$out"; return 1; }
+  rm -f "$out"
+}
+
+# ---- the verified firewall -----------------------------------------------------------------
+# nft_body <file>: the rules of an nftables file without comments and blank lines, with
+# single spaces. Two files with the same rules give the same text.
+nft_body() { if [[ -n ${1:-} && $1 != - ]]; then sed -E 's/#.*$//' "$1"; else sed -E 's/#.*$//'; fi | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g' | grep -v '^$'; }
+sha() { shasum -a 256 | cut -d' ' -f1; }
+nft_hash() { nft_body "$1" | sha; }
+# defines_hash <file>: the same for the defines file, with its two values (the home LAN and the
+# Mac's tailnet address) replaced by sample ones, so every install hashes the same.
+defines_hash() {
+  sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$1" \
+    | nft_body - | sha
+}
+# What the two files must hash to: the ruleset and the settings that were verified in the
+# stress lab (8 Dec 2026). test-setup.sh checks them too.
+GOLDEN_RULESET=311af0018e07f8921ed62b360167c7736de4e07553f4e131e1e98a31bed0d09b
+GOLDEN_DEFINES=f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
