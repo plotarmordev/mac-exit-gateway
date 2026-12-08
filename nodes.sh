@@ -105,9 +105,9 @@ PY
       fi
       break
     done
+    old_sub=${ENV_SUBSCRIPTION_URL:-}
     ENV_SUBSCRIPTION_URL=$u
     TS_CLI=$BREW_PREFIX/bin/tailscale
-    env_save
     render_all
     say "Applying new subscription to Mihomo (validates config, restarts only gw-mihomo)..."
     as_root mkdir -p "$VMHOST_HOME/meg-staging"
@@ -115,7 +115,12 @@ PY
     gw install -d -m 700 -o "$VMHOST" /var/tmp/meg
     lima copy "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"
     as_root rm -rf "$VMHOST_HOME/meg-staging"
-    gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null || die "mihomo rejected the new subscription config (previous config kept)"
+    if ! gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null; then
+      ENV_SUBSCRIPTION_URL=$old_sub
+      render_all
+      die "mihomo rejected the new subscription config (previous config kept)"
+    fi
+    env_save
     n=$(gw gw-ctl wait 45 | tail -1) || warn "mihomo restarted, still loading nodes (check ./verify.sh in a moment)"
     [[ -n ${n:-} ]] && ok "Subscription updated and active ($n nodes loaded; zero VM reboot!)"
     exit 0 ;;
@@ -123,7 +128,7 @@ PY
     say "Mihomo's controller stays loopback-only (127.0.0.1:9090) for security."
     say "Forwarding localhost:9090 on this Mac to the VM's controller (Ctrl+C to close)..."
     say "Open https://metacubex.github.io/metacubexd/ or http://127.0.0.1:9090/ui (host: 127.0.0.1, port: 9090)."
-    exec sudo -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" "$LIMACTL" --tty=false shell "$VM" -- ssh -N -L 127.0.0.1:9090:127.0.0.1:9090 localhost
+    exec sudo -H -u "$VMHOST" ssh -F "$VMHOST_HOME/.lima/$VM/ssh.config" -N -L 127.0.0.1:9090:127.0.0.1:9090 "lima-$VM"
     ;;
 esac
 

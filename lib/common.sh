@@ -211,19 +211,23 @@ url_shape() { printf 'https link, %d characters' "${#1}"; }
 # appears on argv or in logs), detects V2Ray/base64 or HTML mistakes, and prints a friendly
 # country summary. Returns 0 when verified (or unreachable before proxy exists), 1 on wrong format.
 subscription_preflight() {
-  local url=$1 body rc
-  body=$(printf 'url = "%s"\n' "$url" | curl -fsSL --connect-timeout 6 --max-time 12 -A "mihomo/1.19.34" -K - 2>/dev/null) || {
+  local url=$1 tmp rc
+  tmp=$(mktemp "${TMPDIR:-/tmp}/mac-exit-gateway-sub.XXXXXX") || return 0
+  chmod 600 "$tmp"
+  if ! printf 'url = "%s"\n' "$url" | curl -fsSL --connect-timeout 6 --max-time 12 -A "mihomo/1.19.34" -K - -o "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
     note "Could not preview the subscription from this Mac yet (normal if the link needs a proxy or is temporarily offline). The VM will still load it."
     return 0
-  }
-  if [[ -z $body ]]; then
+  fi
+  if [[ ! -s $tmp ]]; then
+    rm -f "$tmp"
     note "Subscription preview returned empty output; the VM will retry when Mihomo starts."
     return 0
   fi
-  python3 - "$body" <<'PY'
+  python3 -c '
 import base64, re, sys
 
-text = sys.argv[1].lstrip()
+text = sys.stdin.read().lstrip()
 low = text[:400].lower()
 if low.startswith("<!doctype") or low.startswith("<html") or "<html" in low:
     print("ERR:This link returned a web page (HTML), not a Clash/Mihomo subscription. Check that you copied the subscription link, not the login page.")
@@ -231,7 +235,6 @@ if low.startswith("<!doctype") or low.startswith("<html") or "<html" in low:
 
 has_proxies = bool(re.search(r"(?m)^proxies\s*:", text))
 if not has_proxies:
-    # Detect raw or base64-encoded V2Ray / SS / Trojan links
     sample = text
     if not re.match(r"^(vmess|vless|ss|ssr|trojan)://", sample):
         try:
@@ -248,7 +251,6 @@ if not has_proxies:
     print("WARN:Could not find a `proxies:` section in the preview; Mihomo will still try to parse it.")
     sys.exit(0)
 
-# Extract proxy names with pure stdlib (no PyYAML required).
 in_proxies = False
 names = []
 for line in text.splitlines():
@@ -259,7 +261,7 @@ for line in text.splitlines():
         break
     if not in_proxies:
         continue
-    m = re.search(r"(?:^|\{|,\s*)name\s*:\s*['\"]?([^,'\"}\n]+?)['\"]?(?:,|\}|$)", line)
+    m = re.search(r"(?:^|\{|,\s*)name\s*:\s*['\''\"]?([^,'\''\"}\n]+?)['\''\"]?(?:,|\}|$)", line)
     if m:
         names.append(m.group(1).strip())
 
@@ -290,8 +292,9 @@ if other > 0:
     counts.append(f"{other} other")
 summary = ", ".join(counts) if counts else "mixed regions"
 print(f"OK:Found {len(real)} nodes: {summary}")
-PY
+' < "$tmp"
   rc=$?
+  rm -f "$tmp"
   return "$rc"
 }
 

@@ -175,6 +175,18 @@ s = m.summarize_groups({
 assert s["US-Auto"] == {"now": "US-01", "count": 2, "leak": False}
 assert s["TW-Auto"] == {"now": "REJECT", "count": 0, "leak": False}
 assert s["HK-Auto"]["leak"] is True
+# Empty country group must be rejected without switching EXIT
+orig_pg = m.proxy_group
+m.proxy_group = lambda g=m.GROUP: (["REJECT"], "REJECT") if g == "KR-Auto" else (["US-01"], "US-01")
+orig_sel = m.cmd_select
+called_sel = []
+m.cmd_select = lambda s, g=m.GROUP: (called_sel.append((s, g)), 0)[1]
+assert m.cmd_country("KR") == 1
+assert called_sel == []
+assert m.cmd_country("US") == 0
+assert called_sel == [("US-Auto", "EXIT")]
+m.proxy_group = orig_pg
+m.cmd_select = orig_sel
 # Regression test for Report 03 showstopper bug: main(["nodes"]) MUST invoke cmd_nodes (len==1)!
 called = []
 m.cmd_nodes = lambda g=m.GROUP: (called.append(("nodes", g)), 0)[1]

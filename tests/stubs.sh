@@ -291,25 +291,27 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q curl "$@"   # a plain request: it reads
-url=; proxy=; stdin_cfg=0
+url=; proxy=; stdin_cfg=0; out_file=
 while (( $# )); do
   case $1 in
     --proxy) proxy=$2; shift ;;
     -K) [[ ${2:-} == - ]] && stdin_cfg=1; shift ;;
+    -o) out_file=$2; shift ;;
     http*) url=$1 ;;
   esac
   shift
 done
 if (( stdin_cfg )); then
   cat >/dev/null
+  write_sub() { if [[ -n $out_file && $out_file != /dev/null ]]; then cat > "$out_file"; else cat; fi; }
   if _s curl_sub_v2ray; then
-    printf 'dm1lc3M6Ly9leGFtcGxlCg=='
+    printf 'dm1lc3M6Ly9leGFtcGxlCg==' | write_sub
     exit 0
   elif _s curl_sub_html; then
-    printf '<!doctype html><html><body>Login</body></html>'
+    printf '<!doctype html><html><body>Login</body></html>' | write_sub
     exit 0
   fi
-  printf 'proxies:\n  - {name: "剩余流量: 500GB", type: ss, server: 1.1.1.1, port: 443}\n  - {name: "🇺🇸 US Los Angeles 01", type: vmess, server: 1.1.1.2, port: 443}\n  - {name: "🇯🇵 JP Tokyo 01", type: vmess, server: 1.1.1.3, port: 443}\n  - {name: "🇩🇪 DE Frankfurt 01", type: vmess, server: 1.1.1.4, port: 443}\n'
+  printf 'proxies:\n  - {name: "剩余流量: 500GB", type: ss, server: 1.1.1.1, port: 443}\n  - {name: "🇺🇸 US Los Angeles 01", type: vmess, server: 1.1.1.2, port: 443}\n  - {name: "🇯🇵 JP Tokyo 01", type: vmess, server: 1.1.1.3, port: 443}\n  - {name: "🇩🇪 DE Frankfurt 01", type: vmess, server: 1.1.1.4, port: 443}\n' | write_sub
   exit 0
 fi
 case $url in

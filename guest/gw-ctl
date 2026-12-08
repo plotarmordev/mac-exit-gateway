@@ -329,6 +329,12 @@ def cmd_select(selector, group=GROUP):
 
 def cmd_country(code):
     target = country_group(code)
+    members, _ = proxy_group(target)
+    if members is not None:
+        real = [m for m in members if m not in BUILTIN_SENTINELS]
+        if not real:
+            print("gw-ctl: no nodes available in %s for your subscription; keeping current exit" % target, file=sys.stderr)
+            return 1
     return cmd_select(target, GROUP)
 
 
@@ -351,7 +357,11 @@ def cmd_refresh():
 
 
 def cmd_apply_sub(staged_path):
-    """Validate a staged mihomo-config.yaml, install it atomically, and restart gw-mihomo."""
+    """Validate a staged mihomo-config.yaml, install it atomically, and restart gw-mihomo.
+
+    Moves the previous provider cache aside so the new subscription must fetch fresh, and
+    restores both the previous config and cache if Mihomo fails to restart.
+    """
     if not os.path.isfile(staged_path):
         print("gw-ctl: staged config missing: %s" % staged_path, file=sys.stderr)
         return 2
@@ -359,6 +369,16 @@ def cmd_apply_sub(staged_path):
     if chk.returncode != 0:
         print("gw-ctl: mihomo rejected the new config", file=sys.stderr)
         return 1
+    bak = CONFIG + ".bak"
+    cache = os.path.join(MIHOMO_DIR, "providers", "subscription.yaml")
+    cache_bak = cache + ".bak"
+    had_old = os.path.isfile(CONFIG)
+    if had_old:
+        shutil.copyfile(CONFIG, bak)
+        os.chmod(bak, 0o600)
+    had_cache = os.path.isfile(cache)
+    if had_cache:
+        os.replace(cache, cache_bak)
     tmp = CONFIG + ".new"
     shutil.copyfile(staged_path, tmp)
     os.chmod(tmp, 0o600)
@@ -370,8 +390,18 @@ def cmd_apply_sub(staged_path):
     # Always restart systemd unit (never PUT /configs hot-reload, which can leave TUN unconfigured).
     rc = subprocess.run(["systemctl", "restart", "gw-mihomo.service"], capture_output=True).returncode
     if rc != 0:
-        print("gw-ctl: failed to restart gw-mihomo.service", file=sys.stderr)
+        if had_old:
+            os.replace(bak, CONFIG)
+        if had_cache and os.path.isfile(cache_bak):
+            os.replace(cache_bak, cache)
+        subprocess.run(["systemctl", "restart", "gw-mihomo.service"], capture_output=True)
+        print("gw-ctl: failed to restart gw-mihomo.service (previous config restored)", file=sys.stderr)
         return 1
+    for p in (bak, cache_bak):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
     print("applied")
     return 0
 
