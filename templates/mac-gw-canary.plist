@@ -22,6 +22,8 @@
 		<string>{{GW_TS_IP}}</string>
 		<key>GW_LAN_IP</key>
 		<string>{{GW_LAN_IP}}</string>
+		<key>GW_VM_MAC</key>
+		<string>{{VM_MAC}}</string>
 		<key>GW_LABEL</key>
 		<string>system/io.lima-vm.daemon.gw</string>
 		<key>TS</key>

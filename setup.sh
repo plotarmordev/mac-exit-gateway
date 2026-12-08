@@ -1,28 +1,27 @@
 #!/bin/bash
-# setup.sh turns this Mac mini into a Tailscale exit node and a VPN gateway.
+# setup.sh turns this Mac mini into a Tailscale exit node and a multi-country AI-ready VPN gateway.
 #
-#   ./setup.sh                      the real install: three questions, then everything
+#   ./setup.sh                      the real install: paste subscription link, follow the wizard
 #   ./setup.sh --dry-run            the questions and the files only (written into this folder):
 #                                   prints every command, changes nothing else on this Mac
 #   ./setup.sh --stage desk-wifi | wired-ethernet   choose the stage here instead of being asked
-#   ./setup.sh --ask                ask the three questions again (answers are kept in .env)
+#   ./setup.sh --ask                ask the setup questions again (answers are kept in .env)
+#   ./setup.sh --build-watch        compile gw-watch from Rust source instead of using prebuilt binary
 #   ./setup.sh --yes                no yes/no questions
 #
-# Safe to run again at any time: every step checks what is already there. The order: tools,
-# your answers (.env), Tailscale on this Mac, the watchdog binary, the files (rendered/), then
-# the install: a service account, Lima's network helper, the VM, Tailscale inside the VM, the
-# boot daemon, the canary and the power settings. See README.md for what each piece does.
+# Safe to run again at any time: every step is idempotent and resumes where it left off.
 
 source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 
-ASK=0 STAGE_OPT=
+ASK=0 STAGE_OPT= BUILD_WATCH=0
 while (( $# )); do
   case $1 in
     --dry-run) DRY=1 ;;
     --yes) YES=1 ;;
     --ask) ASK=1 ;;
+    --build-watch) BUILD_WATCH=1 ;;
     --stage) STAGE_OPT=${2:-}; shift ;;
-    -h | --help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
   shift
@@ -32,7 +31,14 @@ done
 title "Mac mini exit gateway: setup"
 if (( DRY )); then note "Dry run: nothing outside this folder is changed. Every command is printed instead."; fi
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "This kit needs an Apple Silicon Mac with macOS. This is $(uname -s) $(uname -m)."
-command -v brew >/dev/null 2>&1 || die "Homebrew is missing. Install it first (one command from https://brew.sh), then run setup.sh again."
+if ! command -v brew >/dev/null 2>&1; then
+  if [[ -x /opt/homebrew/bin/brew ]]; then
+    export PATH="/opt/homebrew/bin:$PATH"
+  else
+    die "Homebrew is missing. Paste this one line into Terminal first, then run ./setup.sh again:
+  /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+  fi
+fi
 for t in python3 openssl shasum git curl; do
   command -v "$t" >/dev/null 2>&1 || die "$t is missing. Install the Command Line Tools (xcode-select --install), then run setup.sh again."
 done
@@ -41,35 +47,62 @@ done
 title "1/7  Tools (Homebrew)"
 ensure_brew lima test -x "$BREW_PREFIX/bin/limactl"
 LIMACTL=$BREW_PREFIX/bin/limactl
-ensure_brew zig zig version
-ensure_brew rustup test -x "$BREW_PREFIX/opt/rustup/bin/cargo"
-CARGO=$(find_cargo || true)
 ensure_brew tailscale test -x "$BREW_PREFIX/bin/tailscale"
 TS_CLI=$BREW_PREFIX/bin/tailscale
-(( DRY )) || ok "lima, zig, rustup and tailscale are installed"
-(( DRY )) || [[ -n $CARGO ]] || die "Rust is missing: run  brew install rustup  then setup.sh again."
+CARGO=
+if (( BUILD_WATCH )) || [[ ! -x $PREBUILT_WATCH_BIN ]]; then
+  ensure_brew zig zig version
+  ensure_brew rustup test -x "$BREW_PREFIX/opt/rustup/bin/cargo"
+  CARGO=$(find_cargo || true)
+  (( DRY )) || [[ -n $CARGO ]] || die "Rust is missing: run  brew install rustup  then setup.sh again."
+  (( DRY )) || ok "lima, tailscale, zig and rustup are installed"
+else
+  (( DRY )) || ok "lima and tailscale are installed (using prebuilt watchdog — no Rust/Zig needed)"
+fi
 
-# ---- 2. the three questions -----------------------------------------------------------------
-title "2/7  Three questions"
+# ---- 2. setup questions ----------------------------------------------------------------------
+title "2/7  Setup questions"
 env_load
 [[ -n $STAGE_OPT ]] && ENV_STAGE=$STAGE_OPT
 if subscription_ok "${ENV_SUBSCRIPTION_URL:-}" && [[ -n ${ENV_HOME_LAN:-} ]] && [[ ${ENV_STAGE:-} == desk-wifi || ${ENV_STAGE:-} == wired-ethernet ]] && (( ! ASK )); then
   ok "Your answers are kept from .env (change them with: ./setup.sh --ask)"
 else
-  # 1. The subscription link. It is typed unseen (nothing is echoed) and never shown.
+  # 1. The subscription link. Typed unseen (never echoed, never in shell history).
   if (( ASK )) || ! subscription_ok "${ENV_SUBSCRIPTION_URL:-}"; then
-    say "1. Your proxy provider's subscription link: the one made for Clash / Mihomo clients"
-    say "   (ask the provider if you are not sure). It stays on this Mac, in a file only you can"
-    say "   read. It is never shown, logged or passed to a command."
+    say "1. Paste your Clash / Mihomo subscription link (https://...)."
+    say "   Nothing will appear as you paste (for privacy) — paste ONCE and press Return."
+    say "   It stays only on this Mac in a private file and is never printed or logged."
     u= new=1
-    until subscription_ok "$u"; do
+    while :; do
       if (( ASK )) && subscription_ok "${ENV_SUBSCRIPTION_URL:-}"; then
         ask_secret u "A new link, or just Return to keep the one you gave before:"
-        if [[ -z $u ]]; then u=$ENV_SUBSCRIPTION_URL; new=0; fi
+        if [[ -z $u ]]; then u=$ENV_SUBSCRIPTION_URL; new=0; break; fi
       else
         ask_secret u "Subscription link (https://...), then Return:"
       fi
-      subscription_ok "$u" || warn "That is not an https link made of ordinary URL characters. Paste it again, then press Return."
+      if [[ $u == *https://*https://* ]]; then
+        warn "It looks like you pasted the link twice. Paste it just ONCE and press Return."
+        continue
+      fi
+      if ! subscription_ok "$u"; then
+        warn "That is not an https link made of ordinary URL characters. Paste it again, then press Return."
+        continue
+      fi
+      if (( ! DRY )); then
+        say "Checking subscription format..."
+        pre=$(subscription_preflight "$u") && pre_rc=0 || pre_rc=$?
+        if (( pre_rc != 0 )); then
+          warn "${pre#ERR:}"
+          if confirm "Paste a different Clash / Mihomo link?"; then continue; fi
+        elif [[ $pre == OK:* ]]; then
+          ok "${pre#OK:}"
+        elif [[ $pre == WARN:* ]]; then
+          warn "${pre#WARN:}"
+        elif [[ -n $pre ]]; then
+          say "$pre"
+        fi
+      fi
+      break
     done
     ENV_SUBSCRIPTION_URL=$u
     if (( new )); then ok "Got it ($(url_shape "$u"))"; else ok "Subscription link: kept ($(url_shape "$u"))"; fi
@@ -101,7 +134,7 @@ else
   else
     ok "Home network: kept ($ENV_HOME_LAN)"
   fi
-  # 3. The stage: Wi-Fi on the desk now, or the cable already.
+  # 3. The stage: Wi-Fi on the desk now, or the Ethernet cable already.
   if (( ASK )) || [[ ${ENV_STAGE:-} != desk-wifi && ${ENV_STAGE:-} != wired-ethernet ]]; then
     say "3. Where is the Mac mini now?"
     say "   1) On the desk, online through Wi-Fi (you can move it to Ethernet later)"
@@ -123,8 +156,8 @@ else
     ok "Stage: kept ($ENV_STAGE)"
   fi
 fi
-# The ports of this Mac, and what setup.sh makes up itself: the secret for mihomo's
-# controller and the VM's fixed LAN address (its MAC).
+# The ports of this Mac, and what setup.sh generates itself: the secret for mihomo's
+# controller and the VM's fixed LAN MAC address.
 ENV_WIRED_IF=${ENV_WIRED_IF:-$(hw_port Ethernet || true)}
 ENV_WIRED_IF=${ENV_WIRED_IF:-en0}                       # the built-in Ethernet port of a Mac mini
 ENV_WIFI_IF=${ENV_WIFI_IF:-$(hw_port Wi-Fi || true)}
@@ -139,13 +172,14 @@ if [[ $ENV_STAGE == wired-ethernet ]] && ! link_active "$ENV_WIRED_IF"; then
 fi
 if (( ! DRY )); then
   confirm "Install now? This creates a service account, a VM and system services on this Mac." || die "Nothing was changed."
+  say "macOS will now ask for your Mac password once (needed to install background services)."
   sudo -v || die "The install needs your Mac password."
   sudo_keepalive_start
   trap sudo_keepalive_stop EXIT
 fi
 
 # ---- 3. Tailscale on this Mac ----------------------------------------------------------------
-title "3/7  Tailscale on this Mac"
+title "3/7  Tailscale on this Mac (Sign-in 1 of 2)"
 if [[ -d /Applications/Tailscale.app ]]; then
   warn "The Tailscale app is installed on this Mac. Two Tailscale variants on one Mac conflict, and that app does not run before anybody logs in. Quit it now (its menu: Quit Tailscale); remove it when this is done."
   if (( ! DRY )) && ! confirm "Continue anyway?"; then die "Nothing was changed. Quit the Tailscale app and run setup.sh again."; fi
@@ -157,10 +191,10 @@ if ! as_root_q test -f "$DAEMONS/com.tailscale.tailscaled.plist"; then
 fi
 if [[ $(as_root_q "$TS_CLI" status --json | json 'd.get("BackendState")' 2>/dev/null || true) != Running ]]; then
   if (( DRY )); then
-    say "This Mac is not on your tailnet yet. It would join it first (one sign-in in the browser):"
+    say "This Mac is not on your tailnet yet. It would join it first (Sign-in 1 of 2):"
     as_root "$TS_CLI" up
   else
-    say "This Mac joins your tailnet first: the gateway's own health checks reach it over Tailscale."
+    say "Sign-in 1 of 2 (Mac mini host): connects this Mac mini so it can monitor the gateway."
     ts_login as_root "$TS_CLI" up || die "Tailscale sign-in did not finish on this Mac. Run setup.sh again to retry."
   fi
 fi
@@ -182,12 +216,17 @@ fi
 
 # ---- 4. the watchdog ------------------------------------------------------------------------
 title "4/7  The watchdog for inside the VM (gw-watch)"
-if (( DRY )); then
-  say "Would build it:  (cd gw-watch && cargo build --release --target aarch64-unknown-linux-musl)"
+if (( BUILD_WATCH )) || [[ ! -x $PREBUILT_WATCH_BIN ]]; then
+  if (( DRY )); then
+    say "Would build it from source:  (cd gw-watch && cargo build --release --target aarch64-unknown-linux-musl)"
+  else
+    ( cd "$REPO/gw-watch" && PATH="$(dirname "$CARGO"):$BREW_PREFIX/bin:$PATH" "$CARGO" build -q --release --target aarch64-unknown-linux-musl ) \
+      || die "building gw-watch failed (Rust toolchain or zig missing?)"
+    ok "built ($(awk -v b="$(stat -f %z "$WATCH_BIN")" 'BEGIN { printf "%.2f MB", b / 1000000 }'))"
+  fi
 else
-  ( cd "$REPO/gw-watch" && PATH="$(dirname "$CARGO"):$BREW_PREFIX/bin:$PATH" "$CARGO" build -q --release --target aarch64-unknown-linux-musl ) \
-    || die "building gw-watch failed (Rust toolchain or zig missing?)"
-  ok "built ($(awk -v b="$(stat -f %z "$WATCH_BIN")" 'BEGIN { printf "%.2f MB", b / 1000000 }'))"
+  verify_prebuilt_watch || die "prebuilt watchdog checksum mismatch: $PREBUILT_WATCH_BIN (use --build-watch to rebuild from source)"
+  ok "prebuilt static Linux ARM64 watchdog verified ($(awk -v b="$(stat -f %z "$PREBUILT_WATCH_BIN")" 'BEGIN { printf "%.2f MB", b / 1000000 }'))"
 fi
 
 # ---- 5. the files ---------------------------------------------------------------------------
@@ -247,26 +286,14 @@ else
 fi
 as_vmhost mkdir -p "$VMHOST_HOME/.lima/_config"
 
-# 6b. socket_vmnet: Lima's helper for VM networking. It runs as root, so Lima only accepts
-# it from a place only root can write to (Homebrew's folder is not).
-say "-- Lima's network helper (socket_vmnet)"
-if [[ -x $SOCKET_VMNET ]]; then
-  [[ $(stat -f %Su "$SOCKET_VMNET") == root ]] || die "$SOCKET_VMNET is not owned by root, so Lima refuses it. Remove it (for example  sudo rm -rf /opt/socket_vmnet ) and run setup.sh again."
-  (( DRY )) || ok "$SOCKET_VMNET is installed"
+# 6b/6c. Bridged Ethernet needs socket_vmnet + Lima sudoers; desk-wifi uses Apple kernel vzNAT directly.
+if [[ $ENV_STAGE == wired-ethernet ]]; then
+  say "-- Lima's bridged network helper (socket_vmnet) and sudoers"
+  ensure_socket_vmnet
+  install_networks_sudoers
 else
-  build=$(mktemp -d "${TMPDIR:-/tmp}/mac-exit-gateway.XXXXXX")
-  run git clone -q https://github.com/lima-vm/socket_vmnet "$build/socket_vmnet"
-  run git -C "$build/socket_vmnet" checkout -q "$SOCKET_VMNET_COMMIT"
-  run make -C "$build/socket_vmnet"
-  as_root make -C "$build/socket_vmnet" PREFIX=/opt/socket_vmnet install.bin
-  as_root touch /opt/socket_vmnet/installed-by-mac-exit-gateway
-  rm -rf "$build"
-  if (( ! DRY )); then ENV_INSTALLED_SOCKET_VMNET=1; env_save; fi
+  (( DRY )) || ok "Using Apple kernel vzNAT for Wi-Fi (no socket_vmnet build needed)"
 fi
-
-# 6c. Lima's network list (both stages) and the sudoers file that lets $VMHOST use the helper.
-say "-- Lima's network list and its sudoers file"
-install_networks_sudoers
 
 # 6d. the VM itself.
 say "-- the VM ($VM): 4 vCPU, 2.0 GB of memory, 8 GB disk"
@@ -276,9 +303,15 @@ if vm_exists; then
   (( DRY )) || ok "VM $VM exists"
   vm_ensure_networks "$(vm_network_block "$ENV_STAGE" "$ENV_VM_MAC")" \
     || die "The VM did not come back with the new network. Its old network file is restored, the gateway runs as before.  limactl start $VM  shows why."
+  # Interrupted first boot (e.g. Wi-Fi dropped during image download) can leave the VM Stopped.
+  # Start it explicitly so vm_wait_ready never hangs for 10 minutes waiting on a stopped VM.
+  if (( ! DRY )) && ! vm_running; then
+    say "Starting the stopped VM (resuming from an interrupted run)..."
+    lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
+  fi
 else
   lima create --name "$VM" "$VMHOST_HOME/exit-gateway.yaml" || die "The VM could not be made (Lima's message is above). Run setup.sh again."
-  say "Starting the VM. The first time it also downloads the system image (a few hundred MB)."
+  say "Starting the VM. The first time it also downloads the system image (about 600 MB)."
   lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
 fi
 if (( ! DRY )); then vm_wait_ready || die "The VM does not answer.  limactl start $VM  shows why; run setup.sh again afterwards."; fi
@@ -297,14 +330,14 @@ lima copy -r "$VMHOST_HOME/meg-staging/guest" "$VM:/var/tmp/meg/"
 gw bash /var/tmp/meg/guest/provision.sh
 as_root rm -rf "$VMHOST_HOME/meg-staging"
 
-# 6f. the gateway joins the tailnet as an exit node (one sign-in in the browser).
-say "-- Tailscale inside the VM"
+# 6f. the gateway joins the tailnet as an exit node (Sign-in 2 of 2).
+say "-- Tailscale inside the VM (Sign-in 2 of 2)"
 if [[ $(gw_q tailscale status --json | json 'd.get("BackendState")' 2>/dev/null || true) != Running ]]; then
   if (( DRY )); then
-    say "The gateway is not on your tailnet yet. It would join it as an exit node (one sign-in in the browser):"
+    say "The gateway is not on your tailnet yet. It would join it as an exit node (Sign-in 2 of 2):"
     gw tailscale up --advertise-exit-node
   else
-    say "Now the gateway itself joins your tailnet, as an exit node."
+    say "Sign-in 2 of 2 (exit-gateway VM): connects the virtual gateway your phone and laptop will use."
     ts_login gw tailscale up --advertise-exit-node || die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
   fi
 fi
@@ -357,22 +390,60 @@ fi
 as_root pmset -a sleep 0 disksleep 0 displaysleep 10 autorestart 1 womp 1 powernap 0 tcpkeepalive 1
 run brew pin lima tailscale 2>/dev/null || true
 
-# ---- 7. check -------------------------------------------------------------------------------
-title "7/7  Check"
+# ---- 7. check & Tailscale exit-node wizard --------------------------------------------------
+title "7/7  Check & Tailscale Exit Node"
 if (( DRY )); then
   say "That is the whole plan. Run  ./setup.sh  without --dry-run to do it for real."
   exit 0
 fi
 vm_wait_ready || die "The VM does not come back under its boot daemon.  limactl start $VM  shows why; run setup.sh again afterwards."
 say "Waiting for your subscription to load inside the VM (up to 90 seconds)..."
-if gw gw-ctl wait 90; then ok "Your subscription is loaded"; else warn "mihomo has not loaded your subscription yet. It keeps retrying; ./verify.sh shows the state."; fi
+if sub_n=$(gw gw-ctl wait 90); then ok "Your subscription is loaded ($sub_n nodes)"; else warn "mihomo has not loaded your subscription yet. It keeps retrying; ./verify.sh shows the state."; fi
 "$REPO/verify.sh" || true
 
-title "Two last steps by hand (about 2 minutes)"
-say "1. Approve the exit node. The Tailscale admin console opens in your browser now."
-say "   Find the machine called \"exit-gateway\", open its menu (...), choose"
-say "   \"Edit route settings\", tick \"Use as exit node\" and save."
-say "2. On your phone or laptop: Tailscale app, then Exit node, then \"exit-gateway\"."
-say "That is all. When the Mac mini moves to its final place with a cable, run:"
-say "  ./switch-to-ethernet.sh"
+# Headless / under-sofa FileVault check
+if ! fdesetup status 2>/dev/null | grep -q "FileVault is Off"; then
+  warn "ACTION NEEDED for unattended power-cut recovery: FileVault is currently ON."
+  say "   Turn it off in: System Settings -> Privacy & Security -> FileVault -> Turn Off."
+  say "   (With FileVault ON, the Mac waits at the password screen after a power cut.)"
+fi
+
+# Guided Tailscale Exit Node approval + Disable Key Expiry wizard
+is_exit_approved() {
+  local gwts=${ENV_GW_TS_IP:-}
+  [[ -n $gwts ]] || return 1
+  [[ $(as_root_q "$TS_CLI" status --json | json "any(p.get('ExitNodeOption') for p in (d.get('Peer') or {}).values() if '$gwts' in (p.get('TailscaleIPs') or []))" 2>/dev/null || true) == True ]]
+}
+
+title "Finish Tailscale Exit Node (2 clicks in your browser)"
+say "Open: https://login.tailscale.com/admin/machines"
 open https://login.tailscale.com/admin/machines 2>/dev/null || true
+say "1. Find \"exit-gateway\", click (...) -> Edit route settings -> tick \"Use as exit node\" -> Save."
+say "2. Click (...) -> Disable key expiry on \"exit-gateway\" (and on this Mac mini) so it never expires after 180 days."
+
+if is_exit_approved; then
+  ok "Tailscale exit node is already approved!"
+elif [[ -t 0 && $YES -eq 0 ]]; then
+  say "Waiting for you to click Save (checking every 2s; press Return to skip and finish later)..."
+  approved=0
+  for (( i = 0; i < 150; i++ )); do
+    if is_exit_approved; then approved=1; break; fi
+    if read -r -t 2 _; then break; fi
+  done
+  if (( approved )); then
+    ok "Exit node approved in Tailscale! Remember to click Disable key expiry too."
+  else
+    note "Skipped waiting — approve \"Use as exit node\" and \"Disable key expiry\" in Tailscale Admin Console, then run ./verify.sh."
+  fi
+fi
+
+title "Connect your iPhone / Mac"
+say "1. Open the Tailscale app on your iPhone or Mac."
+say "2. Tap Exit Node -> choose \"exit-gateway\" (keep \"Allow Local Network Access\" ON)."
+say "3. Switch countries anytime on this Mac mini with:  ./nodes.sh country US   or   ./nodes.sh auto"
+if [[ $ENV_STAGE == desk-wifi ]]; then
+  say ""
+  say "Before moving the Mac mini under your sofa (no monitor):"
+  say "  - Plug in Ethernet and run:  ./switch-to-ethernet.sh"
+  say "  - Or enable System Settings -> General -> Sharing -> Remote Login (SSH) / Screen Sharing."
+fi

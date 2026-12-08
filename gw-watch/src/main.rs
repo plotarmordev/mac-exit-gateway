@@ -47,7 +47,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use crate::config::{Config, Switch};
-    use crate::planes::{node_bad, FoAction, Failover, MStep, MihomoPlane, Probe, TsAction, TsPlane, Verdict};
+    use crate::planes::{node_bad, probe_budgets, FoAction, Failover, MStep, MihomoPlane, Probe, TsAction, TsPlane, Verdict};
     use crate::sys::{self, log, netns};
     use crate::echo;
     use crate::http;
@@ -205,10 +205,30 @@ mod linux {
 
     const UDP_ATTEMPTS: u32 = 3;
 
-    /// The probe of one tick. TCP first (a dead path fails fast), UDP with what is left.
+    /// The probe of one tick: TCP and UDP get independent budgets so a slow TCP probe never
+    /// starves UDP down to a few milliseconds.
     fn probe(cfg: &Config, ns: &File, home: &File, seq: u64, timeout: Duration) -> Path {
-        let deadline = Instant::now() + timeout;
-        Path { tcp: tcp_probe(cfg, ns, home, seq, deadline), udp: udp_probe(cfg, ns, home, seq, deadline) }
+        let (tcp_budget, udp_min) = probe_budgets(timeout);
+        let t0 = Instant::now();
+        let tcp = tcp_probe(cfg, ns, home, seq, t0 + tcp_budget);
+        let udp_budget = timeout.saturating_sub(t0.elapsed()).max(udp_min);
+        let udp = udp_probe(cfg, ns, home, seq, Instant::now() + udp_budget);
+        Path { tcp, udp }
+    }
+
+    /// Loopback `/version` + `/proc/<pid>/stat` liveness probe before SIGKILL: if mihomo's Go
+    /// runtime answers promptly and is not stopped/D-state, it is quiet or CPU-starved, not deadlocked.
+    fn controller_alive(cfg: &Config, pid: Option<u32>) -> bool {
+        let Some(p) = pid else { return false };
+        if sys::proc_state_wedged(sys::proc_state(p)) {
+            return false;
+        }
+        let auth = cfg.fo_secret.as_ref().map(|s| format!("Bearer {s}"));
+        let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("Authorization", a.as_str())).collect();
+        matches!(
+            http::tcp(cfg.fo_api, Duration::from_millis(200), "GET", "/version", &headers, ""),
+            Ok(r) if r.status == 200 || r.status == 401
+        )
     }
 
     /// Loop state of the mihomo plane.
@@ -296,8 +316,10 @@ mod linux {
             _ => None,
         };
         ctx.last_io = after;
-        let v = plane.verdict(progress, Instant::now(), cfg.progress_min_bytes, cfg.overload_grace);
-        act(ctx, plane, v, after.map(|x| x.0), progress);
+        let pid = after.map(|x| x.0);
+        let ctrl_ok = progress.is_some_and(|b| b < cfg.progress_min_bytes) && controller_alive(cfg, pid);
+        let v = plane.verdict_with_liveness(progress, ctrl_ok, Instant::now(), cfg.progress_min_bytes, cfg.overload_grace);
+        act(ctx, plane, v, pid, progress);
         false
     }
 
@@ -311,8 +333,10 @@ mod linux {
             _ => None,
         };
         ctx.last_io = now_io;
-        let v = plane.verdict(progress, Instant::now(), cfg.progress_min_bytes, cfg.overload_grace);
-        act(ctx, plane, v, now_io.map(|x| x.0), progress);
+        let pid = now_io.map(|x| x.0);
+        let ctrl_ok = progress.is_some_and(|b| b < cfg.progress_min_bytes) && controller_alive(cfg, pid);
+        let v = plane.verdict_with_liveness(progress, ctrl_ok, Instant::now(), cfg.progress_min_bytes, cfg.overload_grace);
+        act(ctx, plane, v, pid, progress);
     }
 
     /// Carry out the verdict on a path that is still dead after the re-apply.
@@ -336,6 +360,7 @@ mod linux {
                 }
             }
             Verdict::HoldOverload => log("mihomo", &format!("still-failing verdict=HoldOverload progress_bytes={pb} action=none")),
+            Verdict::HoldControllerAlive => log("mihomo", &format!("still-failing verdict=HoldControllerAlive progress_bytes={pb} action=none")),
             Verdict::Wait => log("mihomo", &format!("still-dead verdict=Wait pid={pid:?} action=none")),
         }
     }

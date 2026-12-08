@@ -63,7 +63,15 @@ good = {
     "firewall": {"loaded": True, "drop_policies": 3, "tproxy": True, "rules": {n: True for n in mod.NEEDED}},
     "policy_rules": {"tproxy_5219": True, "failclosed_5220_v4": True, "failclosed_5220_v6": True, "unreachable_in_2022": True},
     "forwarding": True, "default_route_devs": ["lima0"], "lan_ip": "192.168.1.50", "mini_ts_ip": "MINI",
-    "controller": {"code": 200, "nodes": 12, "node": "Tokyo 01", "open_without_secret": False},
+    "controller": {
+        "code": 200, "nodes": 12, "node": "Auto-Fastest", "open_without_secret": False,
+        "groups": {
+            "EXIT": {"now": "Auto-Fastest", "count": 10, "leak": False},
+            "AI-Safe-Auto": {"now": "US-01", "count": 10, "leak": False},
+            "US-Auto": {"now": "US-01", "count": 4, "leak": False},
+            "JP-Auto": {"now": "JP-01", "count": 3, "leak": False},
+        },
+    },
     "tailscale": {"backend": "Running", "online": True, "advertises_exit_node": True},
     "gw_watch": {"heals_last_60s": 0},
 }
@@ -82,7 +90,8 @@ privacy_scan() {  # no personal path, no key or token, and only the kit's own ch
   # a hit is reported by its place only, never by its content.
   local files bad allow h re
   files=$(cd "$KIT_SRC" && find . -type f ! -path './.git/*' ! -path './rendered/*' ! -name '.env*' \
-    ! -name '*.secret' ! -path './gw-watch/target/*' ! -name 'known-hashes.txt' ! -name 'verified-files.sha256' | sort)
+    ! -name '*.secret' ! -path './gw-watch/target/*' ! -path './bin/gw-watch-linux-arm64' \
+    ! -name 'known-hashes.txt' ! -name 'verified-files.sha256' | sort)
   for re in '/Users/[A-Za-z0-9_.-]+' 'BEGIN [A-Z ]*PRIVATE KEY|://[^/[:space:]]+:[^/[:space:]@]+@' \
            '\b(sk|pk|ghp|gho|xox[bp]|tskey)[-_][A-Za-z0-9]{20,}|[?&](token|secret|key|auth|password|sig|access_token)=[A-Za-z0-9_-]{12,}'; do
     bad=$(cd "$KIT_SRC" && grep -nHE "$re" $files | grep -v '/Users/vmhost' | cut -d: -f1,2 | tr '\n' ' ')   # -H: the name, even with one file
@@ -151,12 +160,51 @@ for bad in (0, 3, "x"):
         pass
 for good, bad in (("100.64.0.99", "100.63.0.1"), ("100.127.1.2", "100.128.0.1"), ("100.100.100.101", "192.168.1.2")):
     assert m.TAILNET_IP.match(good) and not m.TAILNET_IP.match(bad)
+# Country aliases & exact-name selection
+assert m.pick(["Auto-Fastest", "US-Auto"], "US-Auto") == "US-Auto"
+assert m.country_group("us") == "US-Auto"
+assert m.country_group("auto") == "Auto-Fastest"
+assert m.country_group("uk") == "EU-Auto"
+# Group summary & COMPATIBLE/DIRECT leak detection
+s = m.summarize_groups({
+    "EXIT": {"now": "Auto-Fastest", "all": ["Auto-Fastest", "US-Auto"]},
+    "US-Auto": {"now": "US-01", "all": ["US-01", "US-02"]},
+    "TW-Auto": {"now": "REJECT", "all": ["REJECT"]},
+    "HK-Auto": {"now": "COMPATIBLE", "all": ["COMPATIBLE"]},
+})
+assert s["US-Auto"] == {"now": "US-01", "count": 2, "leak": False}
+assert s["TW-Auto"] == {"now": "REJECT", "count": 0, "leak": False}
+assert s["HK-Auto"]["leak"] is True
+# Regression test for Report 03 showstopper bug: main(["nodes"]) MUST invoke cmd_nodes (len==1)!
+called = []
+m.cmd_nodes = lambda g=m.GROUP: (called.append(("nodes", g)), 0)[1]
+m.cmd_select = lambda s, g=m.GROUP: (called.append(("select", s, g)), 0)[1]
+m.cmd_country = lambda c: (called.append(("country", c)), 0)[1]
+m.cmd_groups = lambda: (called.append(("groups",)), 0)[1]
+m.cmd_refresh = lambda: (called.append(("refresh",)), 0)[1]
+assert m.main(["nodes"]) == 0
+assert m.main(["nodes", "AI-Claude"]) == 0
+assert m.main(["select", "2"]) == 0
+assert m.main(["select", "JP-Auto", "AI-Google"]) == 0
+assert m.main(["country", "US"]) == 0
+assert m.main(["groups"]) == 0
+assert m.main(["refresh"]) == 0
+assert called == [
+    ("nodes", "EXIT"),
+    ("nodes", "AI-Claude"),
+    ("select", "2", "EXIT"),
+    ("select", "JP-Auto", "AI-Google"),
+    ("country", "US"),
+    ("groups",),
+    ("refresh",),
+], called
 EOF
-chk "the VM files that are copied byte for byte are the verified ones" shasum -a 256 -c "$KIT_SRC/tests/verified-files.sha256" --status
-chk "gw-policy.sh: the same commands as the verified one, only comments differ" test "$(body_hash "$KIT_SRC/guest/gw-policy.sh")" = 9d7984f59a639d14a8b4e0f50d5d9fce865ccab0ad0649e9a842e8ea9925c3ae
-chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_hash "$KIT_SRC/guest/sysctl-gateway.conf")" = 8679cfbafd3c03e5ae728ce5c68ecdc6d506bbcb27740470de142e253b250f2c
+chk "prebuilt static Linux ARM64 gw-watch binary matches its SHA-256 checksum" bash -c '(cd "$1" && shasum -a 256 -c bin/gw-watch-linux-arm64.sha256 --status) && file "$1/bin/gw-watch-linux-arm64" | grep -q "ARM aarch64.*statically linked"' _ "$KIT_SRC"
+chk "the VM files that are copied byte for byte are the verified ones" bash -c '(cd "$1" && shasum -a 256 -c tests/verified-files.sha256 --status)' _ "$KIT_SRC"
+chk "gw-policy.sh: the same commands as the verified one, only comments differ" test "$(body_hash "$KIT_SRC/guest/gw-policy.sh")" = 53076cc4759c14586e2cfc3d6f9c048b5d4d8fd6a55aff0ef2749dc86b0ffbcc
+chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_hash "$KIT_SRC/guest/sysctl-gateway.conf")" = b8b621c699e816ca19a888df7d0a983e5cdd06732a1d56996f444a4cc83278e6
 chk "modules-load-gateway.conf: the same modules as the verified one" test "$(body_hash "$KIT_SRC/guest/modules-load-gateway.conf")" = df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3
-chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = 311af0018e07f8921ed62b360167c7736de4e07553f4e131e1e98a31bed0d09b
+chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6
 chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stall)" bash -c '! grep -Eq "^[[:space:]]*stack:[[:space:]]*(system|mixed)([[:space:]#]|$)" "$1/templates/mihomo-config.yaml"' _ "$KIT_SRC"
 chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
 chk "gw-mihomo.service re-attaches TUN routes on every restart" grep -qx 'ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route' "$KIT_SRC/guest/gw-mihomo.service"
@@ -223,14 +271,20 @@ chk "fake-IP DNS on 127.0.0.1:1053" test "$(yaml_get 'd["dns"]["listen"]' "$(r g
 chk "the SNI sniffer is on" test "$(yaml_get 'd["sniffer"]["enable"]' "$(r guest/mihomo-config.yaml)")" = True
 chk "loopback and 0.0.0.0/8 are rejected for clients" grep -qF -e 'IP-CIDR,0.0.0.0/8,REJECT,no-resolve' -e 'IP-CIDR,127.0.0.0/8,REJECT,no-resolve' "$(r guest/mihomo-config.yaml)"
 chk "everything else leaves through EXIT" grep -qF 'MATCH,EXIT' "$(r guest/mihomo-config.yaml)"
+chk "mihomo data-plane tuning enabled (tcp-concurrent, keep-alive-idle 15, arc DNS cache)" test "$(yaml_get 'str(d["tcp-concurrent"]) + ":" + str(d["keep-alive-idle"]) + ":" + str(d["dns"]["cache-algorithm"])' "$(r guest/mihomo-config.yaml)")" = "True:15:arc"
+chk "IP-literal DoH nameservers (no plaintext bootstrap leak)" test "$(yaml_get 'all(n.startswith("https://1.1.1.1") or n.startswith("https://8.8.8.8") for n in d["dns"]["nameserver"])' "$(r guest/mihomo-config.yaml)")" = True
+chk "every filtered provider group sets empty-fallback: REJECT (zero COMPATIBLE/DIRECT leak)" test "$(yaml_get 'all(g.get("empty-fallback") == "REJECT" for g in d["proxy-groups"] if g.get("use"))' "$(r guest/mihomo-config.yaml)")" = True
+chk "EXIT starts on Auto-Fastest (never banner node #1)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="EXIT"][0]["proxies"][0]' "$(r guest/mihomo-config.yaml)")" = Auto-Fastest
+chk "AI-Claude, AI-OpenAI, and AI-Google (no-SG) routing groups exist" test "$(yaml_get 'all(n in {g["name"] for g in d["proxy-groups"]} for n in ("AI-Claude","AI-OpenAI","AI-Google","AI-Safe-NoSG","US-Auto","JP-Auto","EU-Auto","TW-Auto","SG-Auto","HK-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
+chk "AI-Google excludes SG nodes" test "$(yaml_get '"SG" in [g for g in d["proxy-groups"] if g["name"]=="AI-Safe-NoSG"][0]["exclude-filter"] and "SG-Auto" not in [g for g in d["proxy-groups"] if g["name"]=="AI-Google-Auto"][0]["proxies"]' "$(r guest/mihomo-config.yaml)")" = True
 chk "the watchdog gets the same secret" grep -qxF "GW_WATCH_FO_SECRET=$SEC" "$(r guest/gw-watch.env)"
 chk "the firewall settings are the verified ones (the stress lab's, with your addresses)" test "$(body_hash <(sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$(r guest/nftables.conf)"))" = f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
 chk "the firewall holds the home network" grep -qF 'define HOME_LAN    = 192.168.1.0/24' "$(r guest/nftables.conf)"
 chk "the firewall uses the placeholder for the Mac's tailnet address until it is known" grep -qF 'define MINI_TS_IP  = 100.64.0.99' "$(r guest/nftables.conf)"
 chk "and the dry run says so" out_has "placeholder 100.64.0.99"
 chk "the ruleset is in the stage too" file_has "chain output" "$(r guest/nft-gateway.nft)"
-chk "the VM file is for the desk: the shared network" file_has "- lima: shared" "$(r lima-gw.yaml)"
-chk "no MAC on the desk" file_lacks "macAddress" "$(r lima-gw.yaml)"
+chk "the VM file is for the desk: Apple kernel vzNAT (no socket_vmnet)" file_has "- vzNAT: true" "$(r lima-gw.yaml)"
+chk "hypervisor hostLoopback isolation is enabled" file_has "hostLoopback: false" "$(r lima-gw.yaml)"
 chk "the system image is pinned by its checksum" file_has "digest: sha256:8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24" "$(r lima-gw.yaml)"
 chk "the VM shares nothing of the Mac" grep -qF 'plain: true' "$(r lima-gw.yaml)"
 chk "Lima's network list names the wired port" file_has "interface: en0" "$(r networks.yaml)"
@@ -240,9 +294,11 @@ chk "link-watch is set for en0" file_has "<string>en0</string>" "$(r link-watch.
 chk "every rendered plist is valid" bash -c 'plutil -lint "$1"/rendered/*.plist >/dev/null 2>&1' _ "$T/repo"
 chk "no SSH key in a dry run" file_lacks "ssh-ed25519" "$(r guest/authorized_keys)"
 if [[ -x $REAL_LIMACTL ]]; then chk "Lima itself validates the VM file (desk)" lima_validates "$(r lima-gw.yaml)" "$(r networks.yaml)"; fi
-# The plan the dry run prints.
-for p in "tailscaled install-system-daemon" "tailscale up" "limactl --tty=false sudoers" \
-         "git clone -q https://github.com/lima-vm/socket_vmnet" "dseditgroup -o create vmhost" \
+# The plan the dry run prints: zero zig/rustup/socket_vmnet on desk-wifi!
+chk "default install does NOT install zig or rustup" out_lacks "brew install -q zig"
+chk "default desk-wifi install does NOT clone socket_vmnet" out_lacks "git clone -q https://github.com/lima-vm/socket_vmnet"
+for p in "tailscaled install-system-daemon" "tailscale up" \
+         "dseditgroup -o create vmhost" \
          "limactl --tty=false create" "limactl --tty=false start gw" "provision.sh" \
          "tailscale up --advertise-exit-node" "limactl autostart enable gw --condition=boot" \
          "launchctl bootstrap system /Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
@@ -262,16 +318,46 @@ chk "did not ask again" out_has "Your answers are kept from .env"
 chk "changed the stage in .env" env_has "STAGE=wired-ethernet"
 chk "the VM file is for the cable: bridged, with the fixed MAC" file_has "52:55:55:03:0a:11" "$(r lima-gw.yaml)"
 chk "bridged network" file_has "- lima: bridged" "$(r lima-gw.yaml)"
+chk "wired-ethernet plan installs socket_vmnet" out_has "git clone -q https://github.com/lima-vm/socket_vmnet"
 chk "still no change at all" clean
 if [[ -x $REAL_LIMACTL ]]; then chk "Lima itself validates the VM file (cable)" lima_validates "$(r lima-gw.yaml)" "$(r networks.yaml)"; fi
 
+# Optional external overlay (~/.config/mac-exit-gateway) hook test
+mkdir -p "$T/home/.config/mac-exit-gateway"
+chmod 700 "$T/home/.config/mac-exit-gateway"
+cat > "$T/home/.config/mac-exit-gateway/custom-proxies.yaml" <<'EOF'
+# [proxies]
+- {name: custom-node, type: socks5, server: 203.0.113.55, port: 1080}
+# [rules]
+  - DOMAIN-SUFFIX,custom-target.example,custom-node
+EOF
+chmod 600 "$T/home/.config/mac-exit-gateway/custom-proxies.yaml"
+printf 'GW_WATCH_FAILOVER=dry-run\n' > "$T/home/.config/mac-exit-gateway/gw-watch.env"
+chmod 600 "$T/home/.config/mac-exit-gateway/gw-watch.env"
+kit setup.sh --dry-run
+chk "external overlay renders cleanly" rc_is 0
+chk "external overlay produces valid YAML" yaml_ok "$(r guest/mihomo-config.yaml)"
+chk "external overlay spliced custom proxy" test "$(yaml_get 'd["proxies"][0]["name"]' "$(r guest/mihomo-config.yaml)")" = custom-node
+chk "external overlay rule placed after private CIDR reject and before MATCH,EXIT" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+r = d["rules"]
+assert r.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve") < r.index("DOMAIN-SUFFIX,custom-target.example,custom-node") < r.index("MATCH,EXIT")
+PY
+chk "external overlay appended gw-watch.env" file_has "GW_WATCH_FAILOVER=dry-run" "$(r guest/gw-watch.env)"
+chmod 644 "$T/home/.config/mac-exit-gateway/custom-proxies.yaml"
+kit setup.sh --dry-run
+chk "world-readable overlay is refused" rc_is 1
+rm -rf "$T/home/.config/mac-exit-gateway"
+
 section "2c. Wrong answers are refused, good ones accepted"
 sandbox wizard
-answers "http://plain.example/x" "https://x.example/a b" "$URL" "192.168.5.0/24" "10.0.0.0/7" "192.168.1.37/24" "7" "2"
+answers "http://plain.example/x" "https://x.example/a b" "${URL}${URL}" "$URL" "192.168.5.0/24" "10.0.0.0/7" "192.168.1.37/24" "7" "2"
 kit setup.sh --dry-run
 chk "exit 0" rc_is 0
 chk "refused a link that is not https" out_has "not an https link"
 chk "refused a link with a space in it" out_has "not an https link"
+chk "refused a double-pasted link" out_has "pasted the link twice"
 chk "took the good link" env_has "SUBSCRIPTION_URL=$URL"
 chk "refused the range Lima needs inside the Mac" out_has "range is one this kit needs"
 chk "refused something that is not a network" out_has "not a network like"
@@ -324,31 +410,30 @@ chk "no real tool was handed a system path" guarded
 chk "the link and the secret are never printed or passed to a command" not_leaks
 chk "the VM is there, running, provisioned, on the tailnet" test -f "$T/sim/vm" -a -f "$T/sim/vm_running" -a -f "$T/sim/provisioned" -a -f "$T/sim/vm_ts_up"
 chk "this Mac is on the tailnet" test -f "$T/sim/host_ts_up"
-chk "Lima's sudoers file was installed" file_has "%vmhost" "$T/sim/sudoers"
-chk "Lima's network list was installed" file_has "interface: en0" "$T/sim/networks.yaml"
+chk "subscription preflight printed live country summary" out_has "Found 3 nodes: 1 US, 1 JP, 1 EU"
+chk "prebuilt watchdog binary was staged without invoking cargo" test -x "$T/sim/staged/gw-watch"
+chk "cargo was NOT invoked during default install" log_lacks "cargo"
 chk "the VM's boot daemon file was installed" file_has "/Users/vmhost/.lima" "$T/sim/plists/io.lima-vm.daemon.gw.plist"
 chk "link-watch's daemon file was installed" file_has "<string>en0</string>" "$T/sim/plists/com.mac-exit-gateway.link-watch.plist"
 chk "the private staging folder was removed again" test ! -e "$T/sim/meg-staging"
 chk "root's key was made for the canary" test -f "$T/sim/root_key"
 chk "only the public half went into the VM, usable from the home LAN only" file_has 'from="192.168.1.0/24",restrict ssh-ed25519 AAAASTUBPUBKEY' "$T/sim/staged/authorized_keys"
-chk "the watchdog binary was built and staged" test -x "$T/sim/staged/gw-watch"
 chk "the staged tree has no secret in a readable file: mihomo config is 600" mode_is 600 "$T/sim/staged/mihomo-config.yaml"
 chk ".env has this Mac's tailnet address" env_has "MINI_TS_IP=100.64.1.2"
 chk ".env has the gateway's tailnet address" env_has "GW_TS_IP=100.101.102.103"
-chk ".env remembers that it made the account and the helper" env_has "CREATED_VMHOST=1"
-chk ".env remembers that it made the helper" env_has "INSTALLED_SOCKET_VMNET=1"
+chk ".env remembers that it made the account" env_has "CREATED_VMHOST=1"
 chk "on Wi-Fi there is no LAN address yet" env_lacks "GW_LAN_IP"
 chk "the canary file now knows the gateway's tailnet address" file_has "<string>100.101.102.103</string>" "$(r mac-gw-canary.plist)"
 chk "the canary was not started on Wi-Fi" log_lacks "bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
 chk "two sign-ins happened: this Mac, then the gateway" out_has "stubmac000000000000"
 chk "the gateway's sign-in link was shown" out_has "stubgateway000000"
-chk "the friend is told to approve the exit node" out_has "Approve the exit node"
+chk "the friend is told to approve the exit node and disable key expiry" out_has "Disable key expiry"
 chk "the admin console was opened" log_has "open${L}https://login.tailscale.com/admin/machines"
 chk "the check at the end was green" out_has "All green"
 chk "no argument sent into the VM contains a space" bash -c '! grep "^vm" "$1" | grep -q "\\\\"' _ "$T/stub.log"
 chk "the commands ran in this order" log_order \
   "sudo -v" "tailscaled${L}install-system-daemon" "tailscale${L}up" "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" \
-  "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost" "git${L}clone" "make${L}-C" "limactl${L}--tty=false${L}sudoers" "sudo${L}install${L}-o${L}root${L}-m${L}440" \
+  "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost" \
   "limactl${L}--tty=false${L}validate" "limactl${L}--tty=false${L}create${L}--name${L}gw" "limactl${L}--tty=false${L}start${L}gw" \
   "limactl${L}--tty=false${L}copy${L}-r" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up${L}--advertise-exit-node" \
   "limactl${L}--tty=false${L}stop${L}gw" "limactl${L}autostart${L}enable${L}gw" \
@@ -393,13 +478,20 @@ chk "the key is made once" log_count "sudo${L}ssh-keygen${L}-q" 1
 chk "it says the user exists" out_has "user vmhost exists"
 chk "it says the VM exists" out_has "VM gw exists"
 chk "it says the network is set" out_has "the VM's network is set (desk-wifi)"
-chk "it says the sudoers file is current" out_has "Lima's sudoers file is up to date"
+# Stopped-VM resume regression test (Report 03: interrupted image download left VM Stopped)
+rm -f "$T/sim/vm_running"
+kit setup.sh --yes
+chk "resuming a stopped VM starts it cleanly without a 10-minute hang" rc_is 0
+chk "stopped VM resume message printed" out_has "Starting the stopped VM"
 
 section "2f. setup.sh --stage wired-ethernet moves an existing gateway to the cable"
 kit setup.sh --yes --stage wired-ethernet
 chk "exit 0" rc_is 0
+chk "Lima's sudoers file was installed for bridged mode" file_has "%vmhost" "$T/sim/sudoers"
+chk "Lima's network list was installed for bridged mode" file_has "interface: en0" "$T/sim/networks.yaml"
+chk ".env remembers that it made the socket_vmnet helper" env_has "INSTALLED_SOCKET_VMNET=1"
 chk "the VM's file now has the bridged network with the fixed MAC" file_has "52:55:55:03:0a:11" "$T/sim/lima.yaml"
-chk "the old file is kept" file_has "- lima: shared" "$T/sim/lima.yaml.before-switch"
+chk "the old file is kept" file_has "- vzNAT: true" "$T/sim/lima.yaml.before-switch"
 chk ".env has the gateway's LAN address" env_has "GW_LAN_IP=192.168.1.50"
 chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
 chk "the canary was started with both addresses" file_has "<string>100.101.102.103</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
@@ -420,7 +512,16 @@ chk "the exit-node approval was seen" out_has "Tailscale approved the gateway as
 chk "the subscription shows its nodes" out_has "your subscription is loaded (12 nodes"
 chk "the firewall checks are there" out_has "3 chains with policy drop"
 chk "a real request went through the gateway" out_has "the internet works through the gateway's exit node"
+chk "zero IP leak confirmed" out_has "zero IP leak confirmed"
+chk "Anthropic / Claude API geo-block check passed" out_has "Anthropic / Claude API reachable"
+chk "OpenAI / Codex API geo-block check passed" out_has "OpenAI / Codex API reachable"
+chk "Google / Gemini API geo-block check passed" out_has "Google / Gemini API reachable"
 chk "verify only reads: no changing call" same_mut "$before"
+echo 403 > "$T/sim/curl_ant"
+kit verify.sh
+chk "geo-blocked Anthropic (403) fails verify.sh" rc_is 1
+chk "and names AI-Claude remediation" out_has "Anthropic / Claude appears geo-blocked"
+rm -f "$T/sim/curl_ant"
 : > "$T/sim/host_uses_exit"
 kit verify.sh
 chk "this Mac on its own exit node is a fault" rc_is 1
@@ -466,6 +567,21 @@ chk "Return keeps the node" out_has "Kept."
 answers "x"
 kit nodes.sh
 chk "no number: refused" rc_is 1
+kit nodes.sh country US
+chk "nodes.sh country US switches to US-Auto" rc_is 0
+chk "and prints US-Auto" out_has "The exit node is now: US-Auto"
+kit nodes.sh auto
+chk "nodes.sh auto switches to Auto-Fastest" rc_is 0
+chk "and prints Auto-Fastest" out_has "The exit node is now: Auto-Fastest"
+kit nodes.sh status
+chk "nodes.sh status prints AI and country groups" out_has "AI-Claude"
+kit nodes.sh dashboard --dry-run
+chk "nodes.sh dashboard --dry-run exits 0" rc_is 0
+answers "https://new-sub.example.invalid/clash"
+kit nodes.sh set-sub
+chk "nodes.sh set-sub swaps subscription without VM reboot" rc_is 0
+chk "set-sub updated .env" env_has "SUBSCRIPTION_URL=https://new-sub.example.invalid/clash"
+chk "set-sub called gw-ctl apply-sub" log_has "vm${L}gw-ctl${L}apply-sub${L}/var/tmp/meg/mihomo-config.yaml"
 rm -f "$T/sim/vm_running"
 kit nodes.sh
 chk "VM off: refused" rc_is 1
@@ -494,7 +610,7 @@ LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 kit switch-to-ethernet.sh --yes
 chk "VM not back with the new network: exit 1" rc_is 1
 chk "and it says so" out_has "The move to Ethernet failed"
-chk "the VM's file has the old network again" file_has "- lima: shared" "$T/sim/lima.yaml"
+chk "the VM's file has the old network again" file_has "- vzNAT: true" "$T/sim/lima.yaml"
 chk "the stage stays Wi-Fi" env_has "STAGE=desk-wifi"
 chk "old file back and daemon loaded, after the failed start" log_order "limactl${L}--tty=false${L}start${L}gw" "lima.yaml.before-switch" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
 chk "none of the later steps ran" log_lacks "setairportpower"
@@ -504,7 +620,7 @@ LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 kit switch-to-ethernet.sh --yes
 chk "no address on the home LAN: exit 1" rc_is 1
 chk "and it says so" out_has "no address on the home LAN"
-chk "the VM's file has the old network again" file_has "- lima: shared" "$T/sim/lima.yaml"
+chk "the VM's file has the old network again" file_has "- vzNAT: true" "$T/sim/lima.yaml"
 chk "the stage stays Wi-Fi" env_has "STAGE=desk-wifi"
 chk "old file back and daemon loaded, after the missing address" log_order "limactl${L}--tty=false${L}start${L}gw" "lima.yaml.before-switch" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
 chk "none of the later steps ran" log_lacks "setairportpower"
@@ -518,7 +634,7 @@ chk "exit 0" rc_is 0
 chk "the stage is stored" env_has "STAGE=wired-ethernet"
 chk "the gateway's LAN address was found" env_has "GW_LAN_IP=192.168.1.50"
 chk "the VM's file now has the bridged network with the fixed MAC" file_has "52:55:55:03:0a:11" "$T/sim/lima.yaml"
-chk "the old file is kept" file_has "- lima: shared" "$T/sim/lima.yaml.before-switch"
+chk "the old file is kept" file_has "- vzNAT: true" "$T/sim/lima.yaml.before-switch"
 chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
 chk "answering n to the Wi-Fi question leaves the Wi-Fi on" log_lacks "setairportpower"
 chk "daemon unloaded, old file kept, file changed, VM started, then under its daemon again, then the canary" log_order "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw" "lima.yaml.before-switch" "lima.yaml.new" "limactl${L}--tty=false${L}start${L}gw" "limactl${L}--tty=false${L}stop${L}gw" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"

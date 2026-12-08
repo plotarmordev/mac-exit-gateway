@@ -30,6 +30,7 @@ ENV=${GW_ENV:-/etc/gw/gw.env}
 # shellcheck disable=SC1090
 [ -r "$ENV" ] && . "$ENV"
 LAN_IF=${LAN_IF:-tailscale0}
+WAN_IF=${WAN_IF:-lima0}
 CANARY_IF=${CANARY_IF:-gwk0}
 TARGET_IF=${TARGET_IF:-gwkt0}
 TUN_IF=${TUN_IF:-Meta}
@@ -117,6 +118,19 @@ forwarding() {  # <0|1>
   sysctl -q -w net.ipv4.ip_forward="$1" net.ipv6.conf.all.forwarding="$1"
 }
 
+nic_offload() {
+  # Tailscale exit-node UDP GRO forwarding + 4-vCPU RPS/RFS on WAN_IF (best-effort).
+  if command -v ethtool >/dev/null 2>&1; then
+    ethtool -K "$WAN_IF" rx-udp-gro-forwarding on rx-gro-list off 2>/dev/null || true
+  fi
+  if [ -w "/sys/class/net/$WAN_IF/queues/rx-0/rps_cpus" ]; then
+    echo f > "/sys/class/net/$WAN_IF/queues/rx-0/rps_cpus" 2>/dev/null || true
+  fi
+  if [ -w "/sys/class/net/$WAN_IF/queues/rx-0/rps_flow_cnt" ]; then
+    echo 4096 > "/sys/class/net/$WAN_IF/queues/rx-0/rps_flow_cnt" 2>/dev/null || true
+  fi
+}
+
 nft_define() {  # <name>: value of `define <name> = ...` in $NFT_CONF (the first match)
   sed -n "s/^[[:space:]]*define[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([0-9a-fA-F.:]\{1,45\}\).*/\1/p" "$NFT_CONF" | head -n 1
 }
@@ -141,11 +155,13 @@ case ${1:-} in
     nft list table inet gateway >/dev/null 2>&1 || { echo "gw-policy: firewall not loaded, refusing" >&2; exit 1; }
     rules
     canary
+    nic_offload
     forwarding 1 ;;
   reapply)
     nft -f "$NFT_CONF"
     rules
-    canary ;;
+    canary
+    nic_offload ;;
   tun-route)
     i=0
     until tun_is_up; do

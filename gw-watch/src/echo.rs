@@ -39,6 +39,7 @@ struct Conn {
     s: TcpStream,
     since: Instant,
     stream: Stream,
+    prefix: Vec<u8>,
 }
 
 /// One poll(2) loop for the TCP and the UDP canary socket; nothing in it ever blocks. The
@@ -83,7 +84,7 @@ pub fn serve(tcp: TcpListener, udp: UdpSocket, current: impl Fn() -> bool) {
                         }
                     }
                 }
-                conns.push(Conn { s, since: Instant::now(), stream: Stream::New });
+                conns.push(Conn { s, since: Instant::now(), stream: Stream::New, prefix: Vec::new() });
             }
         }
         if fds[1].revents & POLLIN != 0 {
@@ -109,21 +110,25 @@ pub fn serve(tcp: TcpListener, udp: UdpSocket, current: impl Fn() -> bool) {
                 match c.s.read(&mut buf) {
                     Ok(0) => close = true, // closed without sending anything
                     Ok(n) => {
-                        let reply = if c.stream == Stream::Echo {
-                            canary::Reply::Echo
+                        if c.stream == Stream::Echo {
+                            let _ = c.s.write_all(&buf[..n]);
+                            c.stream = if canary::is_last_chunk(&buf[..n]) { Stream::Done } else { Stream::Echo };
                         } else {
-                            canary::tcp_reply(&buf[..n])
-                        };
-                        match reply {
-                            canary::Reply::Echo => {
-                                let _ = c.s.write_all(&buf[..n]);
-                                c.stream = if canary::is_last_chunk(&buf[..n]) { Stream::Done } else { Stream::Echo };
+                            c.prefix.extend_from_slice(&buf[..n]);
+                            if !canary::is_prefix_incomplete(&c.prefix) {
+                                match canary::tcp_reply(&c.prefix) {
+                                    canary::Reply::Echo => {
+                                        let _ = c.s.write_all(&c.prefix);
+                                        c.stream = if canary::is_last_chunk(&c.prefix) { Stream::Done } else { Stream::Echo };
+                                        c.prefix.clear();
+                                    }
+                                    canary::Reply::Http204 => {
+                                        let _ = c.s.write_all(canary::HTTP_204);
+                                        c.stream = Stream::Done;
+                                    }
+                                    canary::Reply::Ignore => c.stream = Stream::Done,
+                                }
                             }
-                            canary::Reply::Http204 => {
-                                let _ = c.s.write_all(canary::HTTP_204);
-                                c.stream = Stream::Done;
-                            }
-                            canary::Reply::Ignore => c.stream = Stream::Done,
                         }
                         close = c.stream == Stream::Done;
                     }
@@ -212,6 +217,19 @@ mod tests {
         let mut out = Vec::new();
         s.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"gw-watch 00000001\n");
+    }
+
+    #[test]
+    fn echoes_a_nonce_split_inside_the_prefix() {
+        let addr = target();
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.write_all(b"gw-").unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        s.write_all(b"watch 00000002\n").unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"gw-watch 00000002\n");
     }
 
     #[test]

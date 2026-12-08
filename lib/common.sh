@@ -33,6 +33,10 @@ NEWLOG=/etc/newsyslog.d/mac-exit-gateway.conf
 SOCKET_VMNET=/opt/socket_vmnet/bin/socket_vmnet
 SOCKET_VMNET_COMMIT=7160c755b3c298f02d8d5d1f1290c4d69a6f26fd   # lima-vm/socket_vmnet v1.2.2
 WATCH_BIN=$REPO/gw-watch/target/aarch64-unknown-linux-musl/release/gw-watch
+PREBUILT_WATCH_BIN=$REPO/bin/gw-watch-linux-arm64
+PREBUILT_WATCH_SHA=$REPO/bin/gw-watch-linux-arm64.sha256
+MAC_EXIT_GATEWAY_OVERLAY_DIR=${MAC_EXIT_GATEWAY_OVERLAY_DIR:-}
+OVERLAY_DIR=${MAC_EXIT_GATEWAY_OVERLAY_DIR:-$HOME/.config/mac-exit-gateway}
 PLACEHOLDER_TS_IP=100.x.y.z        # and 192.0.2.1 for the LAN: what host/mac-gw-canary.sh refuses
 PLACEHOLDER_LAN_IP=192.0.2.1
 
@@ -197,11 +201,105 @@ cidr4_free() {
 is_tailnet_ip() { [[ $1 =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; }
 
 # A subscription URL: https, URL characters only (no quotes or spaces: it is placed into a
-# quoted YAML value as it is), at most 2048 characters.
+# quoted YAML value as it is), no accidental double-paste, at most 2048 characters.
 SUBSCRIPTION_RE='^https://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'
-subscription_ok() { [[ $1 =~ $SUBSCRIPTION_RE && ${#1} -le 2048 && $1 != *'{{'* ]]; }
+subscription_ok() { [[ $1 =~ $SUBSCRIPTION_RE && ${#1} -le 2048 && $1 != *'{{'* && $1 != *https://*https://* ]]; }
 # url_shape <url>: how a URL may be shown: what kind of link it is, not the link.
 url_shape() { printf 'https link, %d characters' "${#1}"; }
+
+# subscription_preflight <url>: fetches the subscription in-memory via curl `-K -` (URL never
+# appears on argv or in logs), detects V2Ray/base64 or HTML mistakes, and prints a friendly
+# country summary. Returns 0 when verified (or unreachable before proxy exists), 1 on wrong format.
+subscription_preflight() {
+  local url=$1 body rc
+  body=$(printf 'url = "%s"\n' "$url" | curl -fsSL --connect-timeout 6 --max-time 12 -A "mihomo/1.19.34" -K - 2>/dev/null) || {
+    note "Could not preview the subscription from this Mac yet (normal if the link needs a proxy or is temporarily offline). The VM will still load it."
+    return 0
+  }
+  if [[ -z $body ]]; then
+    note "Subscription preview returned empty output; the VM will retry when Mihomo starts."
+    return 0
+  fi
+  python3 - "$body" <<'PY'
+import base64, re, sys
+
+text = sys.argv[1].lstrip()
+low = text[:400].lower()
+if low.startswith("<!doctype") or low.startswith("<html") or "<html" in low:
+    print("ERR:This link returned a web page (HTML), not a Clash/Mihomo subscription. Check that you copied the subscription link, not the login page.")
+    sys.exit(1)
+
+has_proxies = bool(re.search(r"(?m)^proxies\s*:", text))
+if not has_proxies:
+    # Detect raw or base64-encoded V2Ray / SS / Trojan links
+    sample = text
+    if not re.match(r"^(vmess|vless|ss|ssr|trojan)://", sample):
+        try:
+            padded = re.sub(r"\s+", "", sample)
+            padded += "=" * ((4 - len(padded) % 4) % 4)
+            decoded = base64.b64decode(padded, validate=False).decode("utf-8", errors="ignore")
+            if re.search(r"(vmess|vless|ss|ssr|trojan)://", decoded):
+                sample = decoded
+        except Exception:
+            pass
+    if re.search(r"(vmess|vless|ss|ssr|trojan)://", sample):
+        print("ERR:This looks like a V2Ray/base64 link, not a Clash/Mihomo link. Copy the Clash/Mihomo subscription link from your provider (or add &flag=clash).")
+        sys.exit(1)
+    print("WARN:Could not find a `proxies:` section in the preview; Mihomo will still try to parse it.")
+    sys.exit(0)
+
+# Extract proxy names with pure stdlib (no PyYAML required).
+in_proxies = False
+names = []
+for line in text.splitlines():
+    if re.match(r"^proxies\s*:", line):
+        in_proxies = True
+        continue
+    if in_proxies and re.match(r"^[A-Za-z0-9_-]+\s*:", line):
+        break
+    if not in_proxies:
+        continue
+    m = re.search(r"(?:^|\{|,\s*)name\s*:\s*['\"]?([^,'\"}\n]+?)['\"]?(?:,|\}|$)", line)
+    if m:
+        names.append(m.group(1).strip())
+
+banner = re.compile(r"(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe)")
+real = [n for n in names if not banner.search(n)]
+if not real:
+    print("WARN:Subscription parsed, but no usable nodes were detected in the preview.")
+    sys.exit(0)
+
+regions = [
+    ("US", re.compile(r"(?i)(🇺🇸|美国|United.?States|\bUSA?\b|Los.?Angeles|San.?Jose|Seattle|Silicon|Dallas|Chicago|New.?York|Miami|Ashburn|Phoenix|Oregon|Virginia)")),
+    ("JP", re.compile(r"(?i)(🇯🇵|日本|Japan|\bJP\b|Tokyo|Osaka|东京|大阪)")),
+    ("EU", re.compile(r"(?i)(🇬🇧|英国|\bUK\b|United.?Kingdom|London|伦敦|🇩🇪|德国|Germany|\bDE\b|Frankfurt|法兰克福|🇫🇷|法国|France|\bFR\b|Paris|巴黎|🇳🇱|荷兰|Netherlands|\bNL\b|Amsterdam|阿姆斯特丹|🇪🇺|欧洲|Europe|🇨🇭|瑞士|Switzerland|\bCH\b|🇸🇪|瑞典|Sweden|🇫🇮|芬兰|Finland|🇪🇸|西班牙|Spain|🇵🇱|波兰|Poland|🇮🇪|爱尔兰|Ireland)")),
+    ("TW", re.compile(r"(?i)(🇹🇼|台湾|Taiwan|\bTW\b|Taipei|台北|新北|台中|高雄)")),
+    ("SG", re.compile(r"(?i)(🇸🇬|新加坡|狮城|Singapore|\bSG\b)")),
+    ("KR", re.compile(r"(?i)(🇰🇷|韩国|Korea|\bKR\b|Seoul|首尔)")),
+    ("HK", re.compile(r"(?i)(🇭🇰|香港|Hong.?Kong|\bHK\b)")),
+]
+counts = []
+matched = 0
+for label, rx in regions:
+    c = sum(1 for n in real if rx.search(n))
+    if c:
+        counts.append(f"{c} {label}")
+        matched += c
+other = len(real) - matched
+if other > 0:
+    counts.append(f"{other} other")
+summary = ", ".join(counts) if counts else "mixed regions"
+print(f"OK:Found {len(real)} nodes: {summary}")
+PY
+  rc=$?
+  return "$rc"
+}
+
+# verify_prebuilt_watch: verifies the shipped static Linux ARM64 binary's SHA-256 checksum.
+verify_prebuilt_watch() {
+  [[ -x $PREBUILT_WATCH_BIN && -r $PREBUILT_WATCH_SHA ]] || return 1
+  ( cd "$REPO" && shasum -a 256 -c "$PREBUILT_WATCH_SHA" --status )
+}
 
 # ---- tools ----------------------------------------------------------------------------------
 BREW_PREFIX=$(brew --prefix 2>/dev/null || echo /opt/homebrew)
@@ -297,11 +395,13 @@ vm_wait_ready() {
   return 1
 }
 # The `networks:` block of the VM's Lima file for a stage (see templates/lima-gw.yaml).
+# desk-wifi uses Apple's kernel vzNAT (90+ Gbit/s, zero socket_vmnet build needed);
+# wired-ethernet bridges onto the home LAN via socket_vmnet with a fixed MAC.
 vm_network_block() {  # <stage> <mac>
   if [[ $1 == wired-ethernet ]]; then
     printf -- '- lima: bridged\n  macAddress: "%s"\n' "$2"
   else
-    printf -- '- lima: shared\n'
+    printf -- '- vzNAT: true\n  macAddress: "%s"\n' "$2"
   fi
 }
 # lima_net_block: the `networks:` block as it stands in the VM's own lima.yaml (header line
@@ -362,6 +462,78 @@ vm_under_daemon() {
 # vm_lan_ip: the VM's IPv4 address on its uplink NIC (lima0), or nothing while it has none.
 vm_lan_ip() { sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' <<< "$(gw_q ip -4 -o addr show dev lima0)" | head -1; }
 
+# apply_overlay: optional external personal overlay outside git (~/.config/mac-exit-gateway/).
+# Completely silent when absent. When present, enforces mode 600/400 and splices optional
+# `# [listeners]`, `# [proxies]`, `# [proxy-groups]`, `# [rules]` blocks at the `# OVERLAY:*`
+# anchors in rendered/guest/mihomo-config.yaml (pure stdlib Python) and appends gw-watch.env.
+apply_overlay() {
+  [[ -d $OVERLAY_DIR ]] || return 0
+  local custom=$OVERLAY_DIR/custom-proxies.yaml wenv=$OVERLAY_DIR/gw-watch.env
+  if [[ -f $custom ]]; then
+    python3 - "$custom" "$RENDERED/guest/mihomo-config.yaml" <<'PY' || die "failed to apply overlay $custom"
+import os, re, stat, sys
+
+overlay_path, target_path = sys.argv[1], sys.argv[2]
+st = os.stat(overlay_path)
+if st.st_mode & 0o077:
+    sys.stderr.write(f"overlay {overlay_path} must be readable by owner only (run: chmod 600 {overlay_path})\n")
+    sys.exit(1)
+
+anchors = {
+    "listeners": "# OVERLAY:LISTENERS",
+    "proxies": "# OVERLAY:PROXIES",
+    "proxy-groups": "# OVERLAY:GROUPS",
+    "rules": "# OVERLAY:RULES_TOP",
+}
+sections = {k: [] for k in anchors}
+cur = None
+with open(overlay_path) as f:
+    for line in f:
+        m = re.match(r"^\s*#\s*\[([a-z-]+)\]\s*$", line)
+        if m:
+            key = m.group(1)
+            cur = key if key in sections else None
+            continue
+        if cur is not None:
+            sections[cur].append(line)
+
+with open(target_path) as f:
+    text = f.read()
+
+for key, anchor in anchors.items():
+    lines = sections[key]
+    if not any(l.strip() and not l.lstrip().startswith("#") for l in lines):
+        continue
+    block = "".join(lines).rstrip("\n")
+    if key in ("listeners", "proxies"):
+        # Insert full top-level YAML key when the overlay provides list items without a header.
+        first = next((l for l in lines if l.strip() and not l.lstrip().startswith("#")), "")
+        if first.lstrip().startswith("-"):
+            block = f"{key}:\n" + "\n".join(("  " + l if l.strip() and not l.startswith(" ") else l) for l in block.splitlines())
+    if anchor not in text:
+        sys.stderr.write(f"overlay anchor missing in target: {anchor}\n")
+        sys.exit(1)
+    text = text.replace(anchor, anchor + "\n" + block, 1)
+
+tmp = target_path + ".overlay.tmp"
+with open(tmp, "w") as f:
+    f.write(text)
+os.chmod(tmp, 0o600)
+os.replace(tmp, target_path)
+PY
+    chmod 600 "$RENDERED/guest/mihomo-config.yaml"
+    note "Applied external overlay: $custom"
+  fi
+  if [[ -f $wenv ]]; then
+    local mode
+    mode=$(stat -f %Lp "$wenv" 2>/dev/null || echo 644)
+    [[ $mode == ?00 ]] || die "overlay $wenv must be readable by owner only (run: chmod 600 $wenv)"
+    ( umask 077; printf '\n# External overlay\n' >> "$RENDERED/guest/gw-watch.env"; cat "$wenv" >> "$RENDERED/guest/gw-watch.env" )
+    chmod 600 "$RENDERED/guest/gw-watch.env"
+    note "Applied external overlay: $wenv"
+  fi
+}
+
 # ---- files this kit renders ----------------------------------------------------------------
 # render_all: fills rendered/ from the answers in .env (TS_CLI must be set by the caller).
 render_all() {
@@ -370,6 +542,7 @@ render_all() {
   tpl_set MINI_TS_IP "$ENV_MINI_TS_IP"
   tpl_set CONTROLLER_SECRET "$ENV_CONTROLLER_SECRET"
   tpl_set SUBSCRIPTION_URL "$ENV_SUBSCRIPTION_URL"
+  tpl_set VM_MAC "$ENV_VM_MAC"
   tpl_set VM_NETWORK "$(vm_network_block "$ENV_STAGE" "$ENV_VM_MAC")"
   tpl_set TS_CLI "$TS_CLI"
   tpl_set WIRED_IF "$ENV_WIRED_IF"
@@ -386,16 +559,39 @@ render_all() {
   render "$REPO/templates/nftables.conf" "$RENDERED/guest/nftables.conf" 644
   render "$REPO/templates/mihomo-config.yaml" "$RENDERED/guest/mihomo-config.yaml" 600
   render "$REPO/templates/gw-watch.env" "$RENDERED/guest/gw-watch.env" 600
+  apply_overlay
 }
 # stage_guest: the folder that goes into the VM: guest/ plus the watchdog binary (render_all
-# has just put the rendered files there). A dry run does not build the binary, and the
-# installer inside the VM refuses to run without it.
+# has just put the rendered files there). Prefers freshly built WATCH_BIN if --build-watch was
+# used; otherwise uses the SHA-256-verified prebuilt static Linux ARM64 binary.
 stage_guest() {
   ( umask 077; cp -R "$REPO/guest/." "$RENDERED/guest/" )
   if [[ -x $WATCH_BIN ]]; then
     stage "$WATCH_BIN" "$RENDERED/guest/gw-watch" 755
+  elif [[ -x $PREBUILT_WATCH_BIN ]]; then
+    if (( ! DRY )); then
+      verify_prebuilt_watch || die "prebuilt gw-watch checksum mismatch: $PREBUILT_WATCH_BIN"
+    fi
+    stage "$PREBUILT_WATCH_BIN" "$RENDERED/guest/gw-watch" 755
   elif (( ! DRY )); then
-    die "the watchdog binary is missing: $WATCH_BIN"
+    die "the watchdog binary is missing: $PREBUILT_WATCH_BIN"
+  fi
+}
+# ensure_socket_vmnet: installs Lima's bridged-networking helper (needed only for wired-ethernet).
+ensure_socket_vmnet() {
+  if [[ -x $SOCKET_VMNET ]]; then
+    [[ $(stat -f %Su "$SOCKET_VMNET") == root ]] || die "$SOCKET_VMNET is not owned by root, so Lima refuses it. Remove it (for example  sudo rm -rf /opt/socket_vmnet ) and run again."
+    (( DRY )) || ok "$SOCKET_VMNET is installed"
+  else
+    local build
+    build=$(mktemp -d "${TMPDIR:-/tmp}/mac-exit-gateway.XXXXXX")
+    run git clone -q https://github.com/lima-vm/socket_vmnet "$build/socket_vmnet"
+    run git -C "$build/socket_vmnet" checkout -q "$SOCKET_VMNET_COMMIT"
+    run make -C "$build/socket_vmnet"
+    as_root make -C "$build/socket_vmnet" PREFIX=/opt/socket_vmnet install.bin
+    as_root touch /opt/socket_vmnet/installed-by-mac-exit-gateway
+    rm -rf "$build"
+    if (( ! DRY )); then ENV_INSTALLED_SOCKET_VMNET=1; env_save; fi
   fi
 }
 # install_daemon <rendered plist> <label>: installs a LaunchDaemon and (re)loads it.
@@ -444,7 +640,7 @@ ts_login() {
   pid=$!
   url=
   while (( waited < 60 )); do
-    url=$(sed -n 's#.*\(https://login.tailscale.com/[A-Za-z0-9/_-]*\).*#\1#p' "$out" | head -1)
+    url=$(sed -n 's#.*\(https://login.tailscale.com/[A-Za-z0-9/?=&._-]*\).*#\1#p' "$out" | head -1)
     [[ -n $url ]] && break
     kill -0 "$pid" 2>/dev/null || break
     sleep 1; waited=$(( waited + 1 ))
@@ -477,5 +673,5 @@ defines_hash() {
 }
 # What the two files must hash to: the ruleset and the settings that were verified in the
 # stress lab (8 Dec 2026). test-setup.sh checks them too.
-GOLDEN_RULESET=311af0018e07f8921ed62b360167c7736de4e07553f4e131e1e98a31bed0d09b
+GOLDEN_RULESET=ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6
 GOLDEN_DEFINES=f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826

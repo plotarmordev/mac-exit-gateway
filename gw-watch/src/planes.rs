@@ -19,6 +19,14 @@ pub enum MStep {
     Decide,
 }
 
+/// Split a single probe timeout into independent TCP and UDP budgets so a slow TCP probe
+/// never starves the UDP probe down to a tiny tail window.
+pub fn probe_budgets(timeout: Duration) -> (Duration, Duration) {
+    let tcp = (timeout / 2).max(Duration::from_millis(1));
+    let udp = timeout.saturating_sub(tcp).max(Duration::from_millis(1));
+    (tcp, udp)
+}
+
 /// What to do when the path is still dead after the re-apply + recheck.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -26,7 +34,10 @@ pub enum Verdict {
     Kill,
     /// mihomo is busy moving traffic; the canary loses to load, not to a stall.
     HoldOverload,
-    /// Failing longer than the overload grace even though bytes move: kill anyway.
+    /// mihomo is quiet (e.g. an AI agent waiting on an SSE thinking pause) but its Go runtime
+    /// still answered loopback `/version`: hold within grace instead of severing live streams.
+    HoldControllerAlive,
+    /// Failing longer than the overload grace even though bytes move or controller answers: kill anyway.
     KillAfterGrace,
     /// mihomo is not running or just restarted: systemd owns this, do nothing.
     Wait,
@@ -68,12 +79,29 @@ impl MihomoPlane {
     /// (`/proc/<pid>/io` rchar+wchar delta); None when the PID vanished or changed.
     /// Interface packet counters are deliberately NOT used: any background client
     /// traffic ticks them while mihomo is frozen (the v1 bash watchdog's blind spot).
+    #[cfg(test)]
     pub fn verdict(&mut self, progress: Option<u64>, now: Instant, min_bytes: u64, grace: Duration) -> Verdict {
+        self.verdict_with_liveness(progress, false, now, min_bytes, grace)
+    }
+
+    /// Same as `verdict`, plus `controller_alive` (true when mihomo's loopback `/version`
+    /// answered promptly and `/proc/<pid>/stat` is not stopped/D-state): prevents false SIGKILL
+    /// during quiet AI-agent SSE thinking pauses under brief host CPU contention, while still
+    /// killing after `grace` if the data plane stays genuinely broken.
+    pub fn verdict_with_liveness(
+        &mut self,
+        progress: Option<u64>,
+        controller_alive: bool,
+        now: Instant,
+        min_bytes: u64,
+        grace: Duration,
+    ) -> Verdict {
         let failing_for = self.fail_since.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
         let v = match progress {
             None => Verdict::Wait,
-            Some(b) if b < min_bytes => Verdict::Kill,
+            Some(b) if b < min_bytes && !controller_alive => Verdict::Kill,
             Some(_) if failing_for >= grace => Verdict::KillAfterGrace,
+            Some(b) if b < min_bytes => Verdict::HoldControllerAlive,
             Some(_) => Verdict::HoldOverload,
         };
         if matches!(v, Verdict::Kill | Verdict::KillAfterGrace | Verdict::Wait) {
@@ -364,6 +392,34 @@ mod tests {
         let mut p = MihomoPlane::new(1);
         assert_eq!(p.probe(false, t), MStep::Escalate);
         assert_eq!(p.verdict(None, t + S, 65536, 30 * S), Verdict::Wait);
+    }
+
+    #[test]
+    fn quiet_sse_mihomo_with_alive_controller_is_held_within_grace_then_killed() {
+        let t = Instant::now();
+        let mut p = MihomoPlane::new(3);
+        for i in 0..3 {
+            p.probe(false, t + i * S);
+        }
+        assert_eq!(p.verdict_with_liveness(Some(128), true, t + 4 * S, 65536, 30 * S), Verdict::HoldControllerAlive);
+        assert_eq!(p.probe(false, t + 5 * S), MStep::Decide);
+        assert_eq!(p.verdict_with_liveness(Some(128), false, t + 6 * S, 65536, 30 * S), Verdict::Kill);
+        for i in 0..3 {
+            p.probe(false, t + (10 + i) * S);
+        }
+        assert_eq!(p.verdict_with_liveness(Some(0), true, t + 20 * S, 65536, 30 * S), Verdict::HoldControllerAlive);
+        assert_eq!(p.probe(false, t + 41 * S), MStep::Decide);
+        assert_eq!(p.verdict_with_liveness(Some(0), true, t + 42 * S, 65536, 30 * S), Verdict::KillAfterGrace);
+    }
+
+    #[test]
+    fn probe_budgets_split_timeout_without_starving_udp() {
+        let (tcp, udp) = probe_budgets(Duration::from_millis(800));
+        assert_eq!(tcp, Duration::from_millis(400));
+        assert_eq!(udp, Duration::from_millis(400));
+        let (tcp_s, udp_s) = probe_budgets(Duration::from_millis(1));
+        assert!(tcp_s >= Duration::from_millis(1));
+        assert!(udp_s >= Duration::from_millis(1));
     }
 
     #[test]

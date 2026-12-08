@@ -5,28 +5,67 @@ The Mac side (setup.sh, verify.sh, nodes.sh) calls it through `limactl shell gw 
 with space-free arguments. The controller secret is read from mihomo's config file and sent to
 mihomo's loopback controller only: it is never printed and never leaves the VM.
 
-  gw-ctl wait <seconds>        wait until the subscription's nodes are loaded; prints the count
-  gw-ctl nodes                 one line per node: "<number> <* or space> <name>"
-  gw-ctl select <number>       make node <number> the exit (1 is the first node)
-  gw-ctl status                one JSON object with the health facts of the gateway
-  gw-ctl set-mini-ts-ip <ip>   the Mac's tailnet address into /etc/nftables.conf, then a reload
+  gw-ctl wait <seconds>              wait until subscription nodes are loaded; prints the count
+  gw-ctl nodes [group]               one line per choice: "<number> <* or space> <name>" (default EXIT)
+  gw-ctl select <num|name> [group]   pick a choice in <group> (default EXIT)
+  gw-ctl country <US|JP|EU|...>      switch EXIT to a country group (or AUTO / AI)
+  gw-ctl groups                      JSON health summary of EXIT, AI, and country groups
+  gw-ctl refresh                     trigger immediate subscription provider refresh
+  gw-ctl status                      one JSON object with the health facts of the gateway
+  gw-ctl set-mini-ts-ip <ip>         set MINI_TS_IP in /etc/nftables.conf and reload
+  gw-ctl apply-sub <staged-path>     validate with mihomo -t, install config, restart gw-mihomo
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 CONFIG = "/etc/gw/mihomo/config.yaml"
+MIHOMO_DIR = "/etc/gw/mihomo"
+MIHOMO_BIN = "/usr/local/bin/mihomo"
 NFT_CONF = "/etc/nftables.conf"
 POLICY = "/usr/local/lib/gw/gw-policy.sh"
 API = "http://127.0.0.1:9090"
 PLACEHOLDER = "100.64.0.99"
 GROUP = "EXIT"
 UNITS = ["nftables", "gw-policy", "gw-mihomo", "gw-watch", "tailscaled"]
+TRACKED_GROUPS = [
+    "EXIT", "AI-Claude", "AI-OpenAI", "AI-Google", "AI-Safe",
+    "Auto-Fastest", "AI-Safe-Auto", "AI-Safe-NoSG",
+    "US-Auto", "JP-Auto", "EU-Auto", "TW-Auto", "SG-Auto", "KR-Auto", "HK-Auto",
+    "Manual-Pick",
+]
+COUNTRY_ALIASES = {
+    "AUTO": "Auto-Fastest",
+    "FASTEST": "Auto-Fastest",
+    "AI": "AI-Safe",
+    "US": "US-Auto",
+    "USA": "US-Auto",
+    "JP": "JP-Auto",
+    "JAPAN": "JP-Auto",
+    "EU": "EU-Auto",
+    "EUROPE": "EU-Auto",
+    "UK": "EU-Auto",
+    "GB": "EU-Auto",
+    "DE": "EU-Auto",
+    "FR": "EU-Auto",
+    "NL": "EU-Auto",
+    "TW": "TW-Auto",
+    "TAIWAN": "TW-Auto",
+    "SG": "SG-Auto",
+    "SINGAPORE": "SG-Auto",
+    "KR": "KR-Auto",
+    "KOREA": "KR-Auto",
+    "HK": "HK-Auto",
+    "MANUAL": "Manual-Pick",
+}
+BUILTIN_SENTINELS = {"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS"}
 # Rule comments of guest/nft-gateway.nft that a healthy gateway must show.
 NEEDED = [
     "quic-reject", "ipv6-reject", "canary-target-from-tailnet", "client-dns-to-mihomo",
@@ -78,15 +117,44 @@ def lan_ip_in(text):
     return m.group(1) if m else None
 
 
-def pick(nodes, number):
-    """The node with that list number (1-based); ValueError when there is no such node."""
+def pick(nodes, selector):
+    """Pick by 1-based list number or exact node/group name; ValueError when invalid."""
+    if selector in nodes:
+        return selector
     try:
-        i = int(number)
-    except ValueError:
-        raise ValueError("not a node number: %r" % number)
+        i = int(selector)
+    except (ValueError, TypeError):
+        raise ValueError("not a node number or name: %r" % (selector,))
     if not 1 <= i <= len(nodes):
         raise ValueError("there is no node number %d (1 to %d)" % (i, len(nodes)))
     return nodes[i - 1]
+
+
+def country_group(code):
+    """Map a short country/mode name (US, JP, EU, auto, ...) to its Mihomo proxy-group name."""
+    key = (code or "").strip().upper()
+    if key in COUNTRY_ALIASES:
+        return COUNTRY_ALIASES[key]
+    raise ValueError("unknown country %r (try: US, JP, EU, TW, SG, KR, HK, auto, ai)" % (code,))
+
+
+def summarize_groups(proxies_map):
+    """Build a compact health summary from Mihomo's GET /proxies `proxies` mapping."""
+    out = {}
+    for name in TRACKED_GROUPS:
+        entry = proxies_map.get(name)
+        if not isinstance(entry, dict):
+            continue
+        members = entry.get("all") or []
+        now = entry.get("now")
+        real_members = [m for m in members if m not in BUILTIN_SENTINELS]
+        leaked = now in ("COMPATIBLE", "DIRECT") or any(m in ("COMPATIBLE", "DIRECT") for m in members)
+        out[name] = {
+            "now": now,
+            "count": len(real_members),
+            "leak": leaked,
+        }
+    return out
 
 
 # ---- inside the VM -----------------------------------------------------------------------
@@ -116,12 +184,35 @@ def api(method, path, body=None, auth=True):
         return 0, None
 
 
-def exit_group():
-    """([nodes], selected node) of the EXIT group, or (None, None) while it has none."""
-    status, d = api("GET", "/proxies/" + GROUP)
+def proxy_group(group=GROUP):
+    """([choices], selected) of a proxy group, or (None, None) when unavailable."""
+    status, d = api("GET", "/proxies/" + urllib.parse.quote(group, safe=""))
     if status != 200 or not isinstance(d, dict):
         return None, None
     return d.get("all") or None, d.get("now") or None
+
+
+def exit_group():
+    """([nodes], selected node) of the EXIT group, or (None, None) while it has none."""
+    return proxy_group(GROUP)
+
+
+def subscription_nodes():
+    """List of real node names loaded from the subscription provider (excluding built-in sentinels)."""
+    status, d = api("GET", "/providers/proxies/subscription")
+    if status == 200 and isinstance(d, dict):
+        proxies = d.get("proxies") or []
+        names = [p.get("name") for p in proxies if isinstance(p, dict) and p.get("name")]
+        real = [n for n in names if n not in BUILTIN_SENTINELS]
+        if real:
+            return real
+    for fallback_group in ("Manual-Pick", "Auto-Fastest", GROUP):
+        nodes, _ = proxy_group(fallback_group)
+        if nodes:
+            real = [n for n in nodes if n not in BUILTIN_SENTINELS and n not in TRACKED_GROUPS]
+            if real:
+                return real
+    return []
 
 
 def tailnet():
@@ -148,7 +239,9 @@ def status():
     rules4, rules6 = sh(["ip", "-4", "rule", "show"]), sh(["ip", "-6", "rule", "show"])
     routes = [l.split()[l.split().index("dev") + 1] for l in sh(["ip", "-4", "route", "show", "default"]).splitlines() if "dev" in l.split()]
     code, d = api("GET", "/proxies/" + GROUP)
-    nodes = (d or {}).get("all") or []
+    sub = subscription_nodes()
+    _, all_proxies = api("GET", "/proxies")
+    groups_summary = summarize_groups((all_proxies or {}).get("proxies") or {})
     watch = sh(["journalctl", "-u", "gw-watch", "--since", "-60s", "-o", "cat", "--no-pager"])
     try:
         with open(NFT_CONF) as f:
@@ -159,6 +252,7 @@ def status():
         forwarding = open("/proc/sys/net/ipv4/ip_forward").read().strip() == "1"
     except OSError:
         forwarding = False
+    resolved = sh(["resolvectl", "status"])
     return {
         "services": dict(zip(UNITS, services)),
         "firewall": firewall_facts(sh(["nft", "list", "table", "inet", "gateway"])),
@@ -172,11 +266,13 @@ def status():
         "default_route_devs": routes,
         "lan_ip": lan_ip_in(sh(["ip", "-4", "-o", "addr", "show", "dev", "lima0"])),
         "mini_ts_ip": mini,
+        "dns_loopback": "127.0.0.1:1053" in resolved or "127.0.0.1" in resolved,
         "controller": {
             "code": code,
-            "nodes": len(nodes),
+            "nodes": len(sub),
             "node": (d or {}).get("now"),
             "open_without_secret": api("GET", "/version", auth=False)[0] == 200,
+            "groups": groups_summary,
         },
         "tailscale": tailnet(),
         "gw_watch": {
@@ -189,45 +285,94 @@ def status():
 def cmd_wait(seconds):
     deadline = time.time() + int(seconds)
     while True:
-        nodes, _ = exit_group()
+        nodes = subscription_nodes()
         if nodes:
             print(len(nodes))
             return 0
         if time.time() >= deadline:
-            print("gw-ctl: the subscription has not loaded: mihomo's controller has no node for " + GROUP, file=sys.stderr)
+            print("gw-ctl: the subscription has not loaded: no nodes in provider", file=sys.stderr)
             return 1
         time.sleep(3)
 
 
-def cmd_nodes():
-    nodes, now = exit_group()
+def cmd_nodes(group=GROUP):
+    nodes, now = proxy_group(group)
     if not nodes:
-        print("gw-ctl: no node loaded in " + GROUP, file=sys.stderr)
+        print("gw-ctl: no node loaded in " + group, file=sys.stderr)
         return 1
     for i, name in enumerate(nodes, 1):
         print("%d %s %s" % (i, "*" if name == now else " ", name))
     return 0
 
 
-def cmd_select(number):
-    nodes, _ = exit_group()
+def cmd_select(selector, group=GROUP):
+    nodes, _ = proxy_group(group)
     if not nodes:
-        print("gw-ctl: no node loaded in " + GROUP, file=sys.stderr)
+        print("gw-ctl: no node loaded in " + group, file=sys.stderr)
         return 1
     try:
-        name = pick(nodes, number)
+        name = pick(nodes, selector)
     except ValueError as e:
         print("gw-ctl: %s" % e, file=sys.stderr)
         return 2
-    status, _ = api("PUT", "/proxies/" + GROUP, {"name": name})
-    if status not in (200, 204):
-        print("gw-ctl: mihomo did not switch (HTTP %d)" % status, file=sys.stderr)
+    st, _ = api("PUT", "/proxies/" + urllib.parse.quote(group, safe=""), {"name": name})
+    if st not in (200, 204):
+        print("gw-ctl: mihomo did not switch (HTTP %d)" % st, file=sys.stderr)
         return 1
-    _, now = exit_group()
+    _, now = proxy_group(group)
     if now != name:
         print("gw-ctl: mihomo still uses %r" % now, file=sys.stderr)
         return 1
     print(name)
+    return 0
+
+
+def cmd_country(code):
+    target = country_group(code)
+    return cmd_select(target, GROUP)
+
+
+def cmd_groups():
+    st, d = api("GET", "/proxies")
+    if st != 200 or not isinstance(d, dict):
+        print("gw-ctl: mihomo controller unavailable (HTTP %d)" % st, file=sys.stderr)
+        return 1
+    print(json.dumps(summarize_groups(d.get("proxies") or {}), sort_keys=True))
+    return 0
+
+
+def cmd_refresh():
+    st, _ = api("PUT", "/providers/proxies/subscription", {})
+    if st not in (200, 204):
+        print("gw-ctl: subscription refresh failed (HTTP %d)" % st, file=sys.stderr)
+        return 1
+    print(len(subscription_nodes()))
+    return 0
+
+
+def cmd_apply_sub(staged_path):
+    """Validate a staged mihomo-config.yaml, install it atomically, and restart gw-mihomo."""
+    if not os.path.isfile(staged_path):
+        print("gw-ctl: staged config missing: %s" % staged_path, file=sys.stderr)
+        return 2
+    chk = subprocess.run([MIHOMO_BIN, "-t", "-d", MIHOMO_DIR, "-f", staged_path], capture_output=True, text=True)
+    if chk.returncode != 0:
+        print("gw-ctl: mihomo rejected the new config", file=sys.stderr)
+        return 1
+    tmp = CONFIG + ".new"
+    shutil.copyfile(staged_path, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONFIG)
+    try:
+        os.remove(staged_path)
+    except OSError:
+        pass
+    # Always restart systemd unit (never PUT /configs hot-reload, which can leave TUN unconfigured).
+    rc = subprocess.run(["systemctl", "restart", "gw-mihomo.service"], capture_output=True).returncode
+    if rc != 0:
+        print("gw-ctl: failed to restart gw-mihomo.service", file=sys.stderr)
+        return 1
+    print("applied")
     return 0
 
 
@@ -262,10 +407,20 @@ def cmd_set_mini_ts_ip(ip):
 
 def main(argv):
     try:
+        if len(argv) == 1 and argv[0] == "nodes":
+            return cmd_nodes(GROUP)
         if len(argv) == 2 and argv[0] == "nodes":
-            return cmd_nodes()
+            return cmd_nodes(argv[1])
         if len(argv) == 2 and argv[0] == "select":
-            return cmd_select(argv[1])
+            return cmd_select(argv[1], GROUP)
+        if len(argv) == 3 and argv[0] == "select":
+            return cmd_select(argv[1], argv[2])
+        if len(argv) == 2 and argv[0] == "country":
+            return cmd_country(argv[1])
+        if len(argv) == 1 and argv[0] == "groups":
+            return cmd_groups()
+        if len(argv) == 1 and argv[0] == "refresh":
+            return cmd_refresh()
         if len(argv) == 2 and argv[0] == "wait":
             return cmd_wait(argv[1])
         if len(argv) == 1 and argv[0] == "status":
@@ -273,6 +428,8 @@ def main(argv):
             return 0
         if len(argv) == 2 and argv[0] == "set-mini-ts-ip":
             return cmd_set_mini_ts_ip(argv[1])
+        if len(argv) == 2 and argv[0] == "apply-sub":
+            return cmd_apply_sub(argv[1])
     except ValueError as e:
         print("gw-ctl: %s" % e, file=sys.stderr)
         return 2

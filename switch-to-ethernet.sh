@@ -40,17 +40,20 @@ else
   confirm "Move the gateway to Ethernet now? It is offline for about a minute." || die "Nothing was changed."
 fi
 
-old_stage=${ENV_STAGE:-desk-wifi}
-ENV_STAGE=wired-ethernet   # written to .env only when the move worked
-TS_CLI=$BREW_PREFIX/bin/tailscale
-render_all
 if (( ! DRY )); then
   sudo -v || die "This step needs your Mac password."
   sudo_keepalive_start
   trap sudo_keepalive_stop EXIT
 fi
 
-# 1. Lima's network list names the wired port; the sudoers file follows it.
+# 1. Lima's bridged-networking helper (socket_vmnet) while .env still holds the old stage.
+say "-- Lima's bridged network helper (socket_vmnet)"
+ensure_socket_vmnet
+
+old_stage=${ENV_STAGE:-desk-wifi}
+ENV_STAGE=wired-ethernet   # written to .env only when the move worked
+TS_CLI=$BREW_PREFIX/bin/tailscale
+render_all
 install_networks_sudoers
 
 # 2. The VM's own network: bridged to the wired port, with its fixed LAN address (MAC).
@@ -101,9 +104,8 @@ fi
 
 title "Done"
 if [[ -n ${ENV_GW_LAN_IP:-} ]]; then
-  say "One thing by hand, so the gateway keeps this address: in your router, reserve"
-  say "$ENV_GW_LAN_IP for the gateway (a DHCP reservation for its address ${ENV_VM_MAC})."
-  say "If the address ever changes: run ./setup.sh again, it updates everything."
+  say "Optional (recommended): in your router, reserve $ENV_GW_LAN_IP for MAC ${ENV_VM_MAC}."
+  say "Even if you skip that and the IP ever shifts, the canary auto-tracks the VM by MAC."
 fi
 if (( DRY )); then
   say "That is the whole plan. Run  ./switch-to-ethernet.sh  without --dry-run to do it."

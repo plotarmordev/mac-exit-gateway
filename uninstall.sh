@@ -78,7 +78,7 @@ if (( DRY )); then say "Would delete $ENV_FILE and $RENDERED"; else rm -rf "$REN
 title "Done"
 if (( DRY )); then say "That is the whole plan. Run  ./uninstall.sh  without --dry-run to do it."; exit 0; fi
 say "The gateway is gone. These things stay on purpose; remove them by hand if you want:"
-say "  - Homebrew packages:     brew uninstall lima zig rustup tailscale"
+say "  - Homebrew packages:     brew uninstall lima tailscale"
 say "  - Tailscale on this Mac: sudo $BREW_PREFIX/bin/tailscaled uninstall-system-daemon"
 say "                          and remove this Mac in the Tailscale admin console"
 say "                          (the gateway \"exit-gateway\" is listed there until you delete it)"

@@ -30,6 +30,20 @@ pub fn proc_io(pid: u32) -> Option<u64> {
     parse_io(&std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?)
 }
 
+/// Process state character from `/proc/<pid>/stat` (e.g. 'R', 'S', 'D', 'T', 'Z').
+pub fn parse_proc_state(text: &str) -> Option<char> {
+    text.rsplit_once(')')?.1.trim_start().chars().next()
+}
+
+pub fn proc_state(pid: u32) -> Option<char> {
+    parse_proc_state(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// True when the process state indicates it is stopped, uninterruptible, or dead.
+pub fn proc_state_wedged(state: Option<char>) -> bool {
+    matches!(state, Some('T' | 't' | 'D' | 'Z' | 'X'))
+}
+
 /// The unit's mihomo process: the PID in its cgroup whose executable is `comm`. `cgroup.procs`
 /// also holds the unit's ExecStartPost children (`gw-policy.sh tun-route`, `sleep`) and is
 /// sorted by PID, so its first line is the wrong process once PIDs wrap around. When nothing
@@ -193,6 +207,20 @@ mod tests {
         assert_eq!(parse_io(t), Some(1024));
         assert_eq!(parse_io("rchar: 1\n"), None);
         assert_eq!(parse_io("rchar: x\nwchar: 1\n"), None);
+    }
+
+    #[test]
+    fn parses_proc_stat_state() {
+        assert_eq!(parse_proc_state("1234 (mihomo) S 1 1234 1234 0 -1"), Some('S'));
+        assert_eq!(parse_proc_state("1234 (weird (name)) T 1 2"), Some('T'));
+        assert_eq!(parse_proc_state("1234 (mihomo) D 1 2"), Some('D'));
+        assert_eq!(parse_proc_state("malformed"), None);
+        assert!(proc_state_wedged(Some('T')));
+        assert!(proc_state_wedged(Some('D')));
+        assert!(proc_state_wedged(Some('Z')));
+        assert!(!proc_state_wedged(Some('S')));
+        assert!(!proc_state_wedged(Some('R')));
+        assert!(!proc_state_wedged(None));
     }
 
     #[test]

@@ -44,24 +44,22 @@ export DEBIAN_FRONTEND=noninteractive
 
 # ---- 1. packages and downloads (the VM is not firewalled yet) ------------------------------
 missing=()
-for t in nft conntrack ip curl python3; do command -v "$t" >/dev/null || missing+=("$t"); done
+for t in nft conntrack ip curl python3 ethtool; do command -v "$t" >/dev/null || missing+=("$t"); done
 command -v tailscale >/dev/null || missing+=(tailscale)
 if (( ${#missing[@]} )); then
   echo "[1/4] packages: ${missing[*]}"
-  apt-get -o Acquire::Retries=5 update -q
-  apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends nftables conntrack iproute2 curl ca-certificates python3
   if ! command -v tailscale >/dev/null; then
-    # Tailscale's own package source, trusted only with this exact signing key.
+    # Tailscale's own package source, added before the single apt-get update pass.
     fetch "$TS_KEY_URL" /tmp/tailscale-archive-keyring.gpg "$TS_KEY_SHA256"
     install -d -m 755 /usr/share/keyrings
     install -m 644 /tmp/tailscale-archive-keyring.gpg /usr/share/keyrings/tailscale-archive-keyring.gpg
     rm -f /tmp/tailscale-archive-keyring.gpg
     echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu $TS_CODENAME main" \
       > /etc/apt/sources.list.d/tailscale.list
-    apt-get -o Acquire::Retries=5 update -q
-    apt-get -o Acquire::Retries=5 install -y -q tailscale
   fi
-  for t in nft conntrack ip curl python3 tailscale; do command -v "$t" >/dev/null || die "$t did not install"; done
+  apt-get -o Acquire::Retries=5 update -q
+  apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends nftables conntrack iproute2 ethtool curl ca-certificates python3 tailscale
+  for t in nft conntrack ip ethtool curl python3 tailscale; do command -v "$t" >/dev/null || die "$t did not install"; done
   # Nothing in the VM may compete with the gateway for CPU and memory, and nothing may
   # fetch packages behind the firewall's back later.
   systemctl disable --now snapd.service snapd.socket snapd.seeded.service apt-daily.timer \

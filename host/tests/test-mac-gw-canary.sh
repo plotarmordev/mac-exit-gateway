@@ -150,8 +150,9 @@ check_not "ssh down, proxy up: no VM restart" "$o" "action=vm-restart"
 check_not "ssh down, proxy up: nothing else either" "$o" "action=ts-"
 reset; set_planes bad ok bad; echo 255 > "$TMP/ssh_rc"
 o=$(tick 7600; tick 7610; tick 7620)
-check "ssh down and the tailnet wedged: the ladder tries, fails on ssh, stops" "$o" "escalation aborted: ts-rebind failed"
-check_not "ssh down and the tailnet wedged: no VM restart" "$o" "action=vm-restart"
+check "ssh down and tailnet wedged: skips ssh deadlock and escalates to vm-restart" "$o" "sshd-down-skip-ssh"
+check "ssh down and tailnet wedged: restarts VM" "$o" "action=vm-restart ok=true"
+check_not "ssh down and tailnet wedged: never hangs on ts-rebind" "$o" "action=ts-rebind"
 rm -f "$TMP/ssh_rc"
 
 # 9. a failing ssh command aborts the escalation and does not advance the stage

@@ -2,7 +2,7 @@
 # to create the VM (`limactl create`); switch-to-ethernet.sh changes the `networks:` block of
 # the VM's own lima.yaml later.
 #
-#   desk-wifi:       networks: lima shared   macOS shares its Wi-Fi with the VM (NAT)
+#   desk-wifi:       networks: vzNAT: true   Apple kernel vmnet NAT (no socket_vmnet needed)
 #   wired-ethernet:  networks: lima bridged  the VM sits on the home LAN with its own address
 #
 # Apple Virtualization.framework guest: 4 vCPU, 2.0 GB of memory, 8 GB disk, no GPU.
@@ -27,6 +27,8 @@ images:
   digest: sha256:8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24
 networks:
 {{VM_NETWORK}}
+networkOpts:
+  hostLoopback: false
 ssh:
   forwardAgent: false
   forwardX11: false

@@ -1,40 +1,151 @@
 #!/bin/bash
-# nodes.sh shows the nodes of your subscription and lets you pick which one is the exit.
-#   ./nodes.sh            lists the nodes and asks for a number (Return keeps the current one)
-#   ./nodes.sh --list     only lists them
-#   ./nodes.sh --dry-run  prints the commands, changes nothing
-# The change takes effect at once for devices that use the exit node. It needs no password
-# beyond the one sudo asks for (the VM belongs to the service account).
+# nodes.sh switches countries, picks nodes, checks AI routing groups, or swaps your subscription.
+#   ./nodes.sh                          interactive menu for EXIT (countries, Auto, or Manual)
+#   ./nodes.sh country <US|JP|EU|TW|SG|KR|HK>   switch EXIT directly to a country group
+#   ./nodes.sh auto                     switch EXIT back to Auto-Fastest
+#   ./nodes.sh status                   show active EXIT + AI groups and node counts per country
+#   ./nodes.sh set-sub                  replace subscription URL (2-second hot swap, no VM reboot)
+#   ./nodes.sh dashboard                open a loopback-only tunnel to Mihomo's controller (:9090)
+#   ./nodes.sh --list                   list choices in EXIT (or --group <GROUP>)
+#   ./nodes.sh --group <GROUP>          inspect or pick inside a specific group (e.g. AI-Claude)
+#   ./nodes.sh --refresh                force an immediate subscription refresh
+#   ./nodes.sh --dry-run                print the commands, change nothing
 
 source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 
-LIST=0
+LIST=0 REFRESH=0 GROUP=EXIT SUBCMD= ARG=
 while (( $# )); do
   case $1 in
     --dry-run) DRY=1 ;;
     --list) LIST=1 ;;
-    -h | --help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --refresh) REFRESH=1 ;;
+    --group) GROUP=${2:-}; [[ -n $GROUP ]] || die "--group needs a group name"; shift ;;
+    country) SUBCMD=country; ARG=${2:-}; [[ -n $ARG ]] || die "usage: ./nodes.sh country <US|JP|EU|TW|SG|KR|HK>"; shift ;;
+    auto | status | set-sub | dashboard) SUBCMD=$1 ;;
+    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
   shift
 done
 
-title "The exit node"
+title "Exit gateway nodes"
 if (( DRY )); then
-  say "Would list the nodes with:  limactl shell $VM sudo gw-ctl nodes"
-  say "Would pick one with:        limactl shell $VM sudo gw-ctl select <number>"
+  case ${SUBCMD:-} in
+    country) say "Would switch country with:  limactl shell $VM sudo gw-ctl country $ARG" ;;
+    auto)    say "Would switch to fastest:    limactl shell $VM sudo gw-ctl country auto" ;;
+    status)  say "Would read group status:    limactl shell $VM sudo gw-ctl groups" ;;
+    set-sub) say "Would prompt for new link, render mihomo-config.yaml, validate with mihomo -t, and restart gw-mihomo" ;;
+    dashboard) say "Would open a local tunnel to 127.0.0.1:9090 inside the VM (never exposed on LAN)" ;;
+    *)
+      (( REFRESH )) && say "Would refresh subscription: limactl shell $VM sudo gw-ctl refresh"
+      say "Would list the nodes with:  limactl shell $VM sudo gw-ctl nodes${GROUP:+ $GROUP}"
+      say "Would pick one with:        limactl shell $VM sudo gw-ctl select <number>${GROUP:+ $GROUP}"
+      ;;
+  esac
   exit 0
 fi
+
 if ! vm_running; then die "The gateway VM ($VM) is not running. Run ./setup.sh first."; fi
-if ! out=$(gw gw-ctl nodes); then
-  die "mihomo has no node loaded. Your subscription has not arrived yet (wait a minute), or the link is wrong (./setup.sh --ask)."
+
+if (( REFRESH )); then
+  n=$(gw gw-ctl refresh | tail -1) || die "subscription refresh failed"
+  ok "Subscription refreshed ($n nodes loaded)"
+  [[ -z $SUBCMD ]] && (( ! LIST )) && exit 0
 fi
-say "Nodes of your subscription (* is the exit in use):"
+
+case ${SUBCMD:-} in
+  country)
+    name=$(gw gw-ctl country "$ARG" | tail -1) || die "could not switch country to $ARG (try: US, JP, EU, TW, SG, KR, HK, auto)"
+    ok "The exit node is now: $name"
+    say "Phones and laptops on the exit node use it from their next connection."
+    exit 0 ;;
+  auto)
+    name=$(gw gw-ctl country auto | tail -1) || die "could not switch EXIT to Auto-Fastest"
+    ok "The exit node is now: $name"
+    exit 0 ;;
+  status)
+    raw=$(gw gw-ctl groups) || die "mihomo controller did not answer"
+    python3 - "$raw" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+order = ["EXIT", "AI-Claude", "AI-OpenAI", "AI-Google", "AI-Safe",
+         "Auto-Fastest", "US-Auto", "JP-Auto", "EU-Auto", "TW-Auto", "SG-Auto", "KR-Auto", "HK-Auto", "Manual-Pick"]
+for k in order:
+    if k not in d:
+        continue
+    info = d[k]
+    leak = "  [LEAK!]" if info.get("leak") else ""
+    print(f"  {k:<14} now={info.get('now') or '-':<18} nodes={info.get('count', 0)}{leak}")
+PY
+    exit 0 ;;
+  set-sub)
+    env_load
+    [[ -n ${ENV_HOME_LAN:-} && -n ${ENV_CONTROLLER_SECRET:-} ]] || die ".env is incomplete: run ./setup.sh first."
+    say "Paste your new Clash / Mihomo subscription link (https://...)."
+    say "Nothing will appear as you paste — paste ONCE and press Return."
+    u=
+    while :; do
+      ask_secret u "New subscription link (https://...), then Return:"
+      if [[ $u == *https://*https://* ]]; then
+        warn "It looks like you pasted the link twice. Paste it just ONCE and press Return."
+        continue
+      fi
+      if ! subscription_ok "$u"; then
+        warn "That is not an https link made of ordinary URL characters. Try again."
+        continue
+      fi
+      pre=$(subscription_preflight "$u") && pre_rc=0 || pre_rc=$?
+      if (( pre_rc != 0 )); then
+        warn "${pre#ERR:}"
+        if confirm "Paste a different Clash / Mihomo link?"; then continue; fi
+      elif [[ $pre == OK:* ]]; then
+        ok "${pre#OK:}"
+      elif [[ $pre == WARN:* ]]; then
+        warn "${pre#WARN:}"
+      fi
+      break
+    done
+    ENV_SUBSCRIPTION_URL=$u
+    TS_CLI=$BREW_PREFIX/bin/tailscale
+    env_save
+    render_all
+    say "Applying new subscription to Mihomo (validates config, restarts only gw-mihomo)..."
+    as_root mkdir -p "$VMHOST_HOME/meg-staging"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
+    gw install -d -m 700 -o "$VMHOST" /var/tmp/meg
+    lima copy "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"
+    as_root rm -rf "$VMHOST_HOME/meg-staging"
+    gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null || die "mihomo rejected the new subscription config (previous config kept)"
+    n=$(gw gw-ctl wait 45 | tail -1) || warn "mihomo restarted, still loading nodes (check ./verify.sh in a moment)"
+    [[ -n ${n:-} ]] && ok "Subscription updated and active ($n nodes loaded; zero VM reboot!)"
+    exit 0 ;;
+  dashboard)
+    say "Mihomo's controller stays loopback-only (127.0.0.1:9090) for security."
+    say "Forwarding localhost:9090 on this Mac to the VM's controller (Ctrl+C to close)..."
+    say "Open https://metacubex.github.io/metacubexd/ or http://127.0.0.1:9090/ui (host: 127.0.0.1, port: 9090)."
+    exec sudo -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" "$LIMACTL" --tty=false shell "$VM" -- ssh -N -L 127.0.0.1:9090:127.0.0.1:9090 localhost
+    ;;
+esac
+
+if [[ $GROUP == EXIT ]]; then
+  if ! out=$(gw gw-ctl nodes); then
+    die "mihomo has no node loaded. Your subscription has not arrived yet (wait a minute), or update the link with ./nodes.sh set-sub."
+  fi
+else
+  if ! out=$(gw gw-ctl nodes "$GROUP"); then
+    die "mihomo group $GROUP has no node loaded."
+  fi
+fi
+say "Choices in $GROUP (* is currently active):"
 while read -r n mark name; do printf '  %2s %s %s\n' "$n" "$mark" "$name"; done <<< "$out"
 (( LIST )) && exit 0
-ask r "Number of the node to use (Return keeps the current one):"
+ask r "Number of the node or country to use (Return keeps the current one):"
 [[ -z $r ]] && { say "Kept."; exit 0; }
 [[ $r =~ ^[0-9]+$ ]] || die "Type a number from the list."
-name=$(gw gw-ctl select "$r" | tail -1) || die "mihomo did not switch. Try another number."
+if [[ $GROUP == EXIT ]]; then
+  name=$(gw gw-ctl select "$r" | tail -1) || die "mihomo did not switch. Try another number."
+else
+  name=$(gw gw-ctl select "$r" "$GROUP" | tail -1) || die "mihomo did not switch. Try another number."
+fi
 ok "The exit node is now: $name"
 say "Phones and laptops on the exit node use it from their next connection."

@@ -51,6 +51,8 @@ table inet gateway {
 	chain quic_block {
 		type filter hook prerouting priority mangle - 1; policy accept;
 		iifname != { $LAN_IF, $CANARY_IF } accept
+		# Fast path: IPv4 TCP is never QUIC (UDP/443) and never IPv6; skip the fib lookup below.
+		meta nfproto ipv4 meta l4proto tcp accept
 	# Addressed to the gateway itself (sshd and tailscaled's PeerAPI on the gateway's own
 		# tailnet address, IPv6 included): input's business. Nothing below may reject it.
 		fib daddr type local accept
@@ -76,7 +78,7 @@ table inet gateway {
 		# home still names its own router's private address. UDP/53 skips the LAN drop and is
 		# routed into the TUN (dns-hijack any:53); the LAN resolver itself is never reached.
 		# TCP/53 is not exempted: TCP never enters the TUN, so it stays dropped like the rest.
-		udp dport 53 counter accept comment "client-dns-to-mihomo"
+		meta l4proto udp udp dport 53 counter accept comment "client-dns-to-mihomo"
 		ip daddr @private4 counter drop comment "lan-private-drop"
 		# TCP only: mihomo's UDP TPROXY managed 101 new flows/s with 5.6% loss in the lab;
 		# its TUN (gvisor stack + GSO; never system/mixed) handles UDP and DNS hijack.

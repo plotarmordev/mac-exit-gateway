@@ -33,6 +33,13 @@ pub fn tcp_reply(data: &[u8]) -> Reply {
     }
 }
 
+/// True when `data` is a strict prefix of a valid nonce or HTTP method (split first TCP read).
+pub fn is_prefix_incomplete(data: &[u8]) -> bool {
+    !data.is_empty()
+        && ((data.len() < NONCE_PREFIX.len() && NONCE_PREFIX.starts_with(data))
+            || HTTP_METHODS.iter().any(|m| data.len() < m.len() && m.starts_with(data)))
+}
+
 /// Nonces end with a newline: the echo is complete once that newline went back.
 pub fn is_last_chunk(data: &[u8]) -> bool {
     data.contains(&b'\n')
@@ -74,5 +81,9 @@ mod tests {
         assert!(!udp_echo(b"gw-watchx\n"));
         assert!(!udp_echo(b"GET / HTTP/1.1\r\n"));
         assert!(!udp_echo(b""));
+        assert!(is_prefix_incomplete(b"gw-"));
+        assert!(is_prefix_incomplete(b"GE"));
+        assert!(!is_prefix_incomplete(b"gw-watch "));
+        assert!(!is_prefix_incomplete(b"nope"));
     }
 }

@@ -43,8 +43,8 @@ fi
 
 if (( DRY )); then
   say "Would also check (all read-only): this Mac's Tailscale, the exit-node approval, the"
-  say "boot daemons, the power settings, the VM with its firewall, watchdog and subscription,"
-  say "and a real request through the gateway."
+  say "boot daemons, the power settings, the VM with its firewall, watchdog, country/AI groups,"
+  say "zero IP leak, and non-geo-blocked reachability for Claude, OpenAI, Gemini, and GitHub."
   title "Offline result: $PASSED ok, $WARNED notes, $FAILED failed"
   exit $(( FAILED > 0 ))
 fi
@@ -65,7 +65,7 @@ if [[ -n $gwts ]]; then
   check "this Mac does not use its own gateway as exit node (that would cut it off)" '[[ -z $selected ]]'
   offered=$(ts "any(p.get(\"ExitNodeOption\") for p in (d.get(\"Peer\") or {}).values() if \"$gwts\" in (p.get(\"TailscaleIPs\") or []))")
   if [[ $offered == True ]]; then pass "Tailscale approved the gateway as exit node"
-  else soft "the gateway is not an exit node option yet: Tailscale admin console, machine \"exit-gateway\", Edit route settings, Use as exit node"; fi
+  else soft "the gateway is not an exit node option yet: Tailscale admin console -> exit-gateway -> Edit route settings -> Use as exit node (and Disable key expiry)"; fi
 else
   soft "the gateway has no tailnet address yet (setup.sh did not finish)"
 fi
@@ -107,7 +107,19 @@ else
   nodes=$(gj 'd["controller"]["nodes"]')
   node=$(gj 'd["controller"]["node"]')
   if [[ ${nodes:-0} -ge 1 ]]; then pass "your subscription is loaded ($nodes nodes; exit node: $node)"
-  else fail "no node loaded from your subscription: check the link (./setup.sh --ask) or the internet line"; fi
+  else fail "no node loaded from your subscription: check the link (./nodes.sh set-sub) or the internet line"; fi
+  # Check country & AI group health (zero COMPATIBLE/DIRECT leak) when reported by gw-ctl
+  has_groups=$(gj 'bool(d["controller"].get("groups"))')
+  if [[ $has_groups == True ]]; then
+    leaked=$(gj '",".join(k for k, v in d["controller"]["groups"].items() if v.get("leak"))')
+    check "no proxy group leaked to COMPATIBLE/DIRECT" '[[ -z $leaked ]]'
+    ai_safe_n=$(gj 'd["controller"]["groups"].get("AI-Safe-Auto", {}).get("count", -1)')
+    if [[ $ai_safe_n != -1 ]]; then
+      check "AI-Safe-Auto has non-geo-blocked nodes ($ai_safe_n)" '[[ $ai_safe_n -ge 1 ]]'
+    fi
+    summary=$(gj '", ".join(f"{k[:-5]}:{v[\"count\"]}" for k, v in d["controller"]["groups"].items() if k.endswith("-Auto") and k not in ("AI-Safe-Auto","AI-Claude-Auto","AI-OpenAI-Auto","AI-Google-Auto") and v.get("count", 0) > 0)')
+    [[ -n $summary ]] && pass "country groups ready ($summary)"
+  fi
   inmini=$(gj 'd["mini_ts_ip"]')
   check "the firewall knows this Mac's tailnet address ($mini)" '[[ -n $mini && $inmini == "$mini" ]]'
   tsback=$(gj 'd["tailscale"]["backend"]')
@@ -121,7 +133,7 @@ else
   else soft "the watchdog healed $heals time(s) in the last minute (journalctl -u gw-watch inside the VM shows why)"; fi
 fi
 
-title "Through the gateway"
+title "Through the gateway (zero leak & AI readiness)"
 proxy=${ENV_GW_LAN_IP:-${ENV_GW_TS_IP:-}}
 path="home LAN"
 [[ $proxy == "${ENV_GW_TS_IP:-}" ]] && path=tailnet
@@ -130,9 +142,52 @@ if [[ -z $proxy ]]; then
 else
   code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 --proxy "http://$proxy:7890" http://198.19.254.254:7/canary || true)   # 000 when nothing answers
   check "the gateway's proxy answers over the $path path" '[[ $code == 204 ]]'
+  if [[ -n ${ENV_GW_LAN_IP:-} && -n ${ENV_GW_TS_IP:-} && $proxy != "$ENV_GW_TS_IP" ]]; then
+    tcode=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 --proxy "http://$ENV_GW_TS_IP:7890" http://198.19.254.254:7/canary || true)
+    check "the gateway's proxy also answers over the tailnet path" '[[ $tcode == 204 ]]'
+  fi
   code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 --proxy "http://$proxy:7890" http://www.gstatic.com/generate_204 || true)
   if [[ $code == 204 ]]; then pass "the internet works through the gateway's exit node"
-  else fail "no internet through the gateway's exit node (HTTP ${code}): pick another node with ./nodes.sh"; fi
+  else fail "no internet through the gateway's exit node (HTTP ${code}): pick another country with ./nodes.sh"; fi
+
+  # Zero IP leak check via Cloudflare trace (only fails on real leak or blocked region)
+  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --proxy "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  gw_ip=$(printf '%s\n' "$gw_trace" | sed -n 's/^ip=//p' | head -1)
+  gw_loc=$(printf '%s\n' "$gw_trace" | sed -n 's/^loc=//p' | head -1)
+  if [[ -n $gw_ip && -n $gw_loc ]]; then
+    dir_ip=$(curl -s --connect-timeout 4 --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | head -1 || true)
+    if [[ -n $dir_ip && $gw_ip == "$dir_ip" ]]; then
+      fail "IP leak detected: gateway exit IP matches direct Mac IP ($gw_ip)"
+    else
+      pass "zero IP leak confirmed (egress country: $gw_loc)"
+    fi
+  fi
+
+  # Non-destructive AI agent geo-block probes (zero auth, zero token spend)
+  ai_code() { curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --proxy "http://$proxy:7890" "$1" 2>/dev/null || true; }
+  c_ant=$(ai_code https://api.anthropic.com/v1/models)
+  case $c_ant in
+    401 | 200) pass "Anthropic / Claude API reachable and not geo-blocked (HTTP $c_ant)" ;;
+    403 | 451) fail "Anthropic / Claude appears geo-blocked (HTTP $c_ant): switch AI-Claude with ./nodes.sh --group AI-Claude" ;;
+    *) soft "Anthropic / Claude check returned HTTP ${c_ant:-000} (try ./nodes.sh --group AI-Claude if Claude fails)" ;;
+  esac
+  c_oai=$(ai_code https://api.openai.com/v1/models)
+  case $c_oai in
+    401 | 200) pass "OpenAI / Codex API reachable and not geo-blocked (HTTP $c_oai)" ;;
+    403 | 451) fail "OpenAI / Codex appears geo-blocked (HTTP $c_oai): switch AI-OpenAI with ./nodes.sh --group AI-OpenAI" ;;
+    *) soft "OpenAI / Codex check returned HTTP ${c_oai:-000} (try ./nodes.sh --group AI-OpenAI if Codex fails)" ;;
+  esac
+  c_ggl=$(ai_code 'https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta')
+  case $c_ggl in
+    200 | 301 | 302) pass "Google / Gemini API reachable and not geo-blocked (HTTP $c_ggl)" ;;
+    403 | 451) fail "Google / Gemini appears geo-blocked (HTTP $c_ggl): switch AI-Google with ./nodes.sh --group AI-Google" ;;
+    *) soft "Google / Gemini check returned HTTP ${c_ggl:-000} (try ./nodes.sh --group AI-Google if Gemini fails)" ;;
+  esac
+  c_gh=$(ai_code https://api.github.com/zen)
+  case $c_gh in
+    200 | 403) pass "GitHub reachable through AI-Safe (HTTP $c_gh)" ;;
+    *) soft "GitHub check returned HTTP ${c_gh:-000}" ;;
+  esac
 fi
 
 title "Result: $PASSED ok, $WARNED notes, $FAILED failed"

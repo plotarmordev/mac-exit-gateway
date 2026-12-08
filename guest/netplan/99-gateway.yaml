@@ -31,3 +31,4 @@ network:
       dhcp6: false
       accept-ra: false
       ignore-carrier: true
+      optional: true

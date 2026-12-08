@@ -43,6 +43,7 @@ DRY=0
 : "${GW_TS_IP:?set GW_TS_IP (the tailnet IP of the gateway)}"
 : "${GW_LAN_IP:?set GW_LAN_IP (the home-LAN IP of the gateway)}"
 GW_SSH=${GW_SSH:-gwadmin@$GW_LAN_IP}
+GW_VM_MAC=${GW_VM_MAC:-}
 GW_LABEL=${GW_LABEL:-system/io.lima-vm.daemon.gw}
 CANARY_URL=${CANARY_URL:-http://198.19.254.254:7/canary}
 EXIT_URL=${EXIT_URL:-http://www.gstatic.com/generate_204}
@@ -163,14 +164,41 @@ fi
 host_ts=down
 $TS status --json 2>/dev/null | grep -q '"BackendState": *"Running"' && host_ts=up
 
-# --- probes
+# --- probes (run concurrently so worst-case tick stays <= GW_TIMEOUT instead of ~14s)
+PTMP=$(mktemp -d "${TMPDIR:-/tmp}/mac-gw-canary-probes.XXXXXX")
+trap 'rm -rf "$PTMP"' EXIT
 t=na l=bad v=bad e=na
-[[ $host_ts == up ]] && { http_ok "$GW_TS_IP" "$CANARY_URL" && t=ok || t=bad; }
-http_ok "$GW_LAN_IP" "$CANARY_URL" && l=ok
-vm_ok && v=ok
+p_t= p_l= p_v= p_e=
+if [[ $host_ts == up ]]; then
+  ( http_ok "$GW_TS_IP" "$CANARY_URL" && echo ok || echo bad ) > "$PTMP/t" &
+  p_t=$!
+fi
+( http_ok "$GW_LAN_IP" "$CANARY_URL" && echo ok || echo bad ) > "$PTMP/l" &
+p_l=$!
+( vm_ok && echo ok || echo bad ) > "$PTMP/v" &
+p_v=$!
 if (( GW_EXIT_CHECK )); then
-  e=bad
-  direct_ok "$EXIT_URL" && e=ok
+  ( direct_ok "$EXIT_URL" && echo ok || echo bad ) > "$PTMP/e" &
+  p_e=$!
+fi
+wait ${p_t:+"$p_t"} "$p_l" "$p_v" ${p_e:+"$p_e"} 2>/dev/null || true
+[[ -n $p_t ]] && t=$(cat "$PTMP/t" 2>/dev/null || echo bad)
+l=$(cat "$PTMP/l" 2>/dev/null || echo bad)
+v=$(cat "$PTMP/v" 2>/dev/null || echo bad)
+[[ -n $p_e ]] && e=$(cat "$PTMP/e" 2>/dev/null || echo bad)
+# If DHCP shifted the VM's LAN IP (user skipped router DHCP reservation), try matching GW_VM_MAC in ARP.
+if [[ $l == bad && $v == bad && -n $GW_VM_MAC ]] && command -v arp >/dev/null 2>&1; then
+  mac_norm=$(printf '%s' "$GW_VM_MAC" | tr 'A-F' 'a-f' | sed -E 's/(^|:)0([0-9a-f])/\1\2/g')
+  alt_ip=$(arp -an 2>/dev/null | awk -v m="$mac_norm" 'tolower($4)==m { gsub(/[()]/,"",$2); print $2; exit }')
+  if [[ -n $alt_ip && $alt_ip != "$GW_LAN_IP" ]] && valid4 "$alt_ip"; then
+    if http_ok "$alt_ip" "$CANARY_URL"; then
+      say "lan-ip-shifted old=$GW_LAN_IP new=$alt_ip (matched mac=$GW_VM_MAC); probing new LAN IP"
+      GW_LAN_IP=$alt_ip
+      GW_SSH="gwadmin@$GW_LAN_IP"
+      l=ok
+      vm_ok && v=ok
+    fi
+  fi
 fi
 status="T=$t L=$l V=$v E=$e"
 
@@ -250,11 +278,22 @@ put tsstreak $(( $(get tsstreak) + 1 ))
 put tsstreak 0
 case $(get stage) in
   0)
-    snapshot
-    if act ts-rebind ssh_gw sudo -n tailscale debug rebind; then
-      step stage 1
+    if [[ $v == bad ]]; then
+      say "sshd-down-skip-ssh: tailnet wedged while sshd is unreachable, escalating directly to vm-restart"
+      if (( now - $(get last_vm) >= CD_VM )); then
+        act vm-restart "$LAUNCHCTL" kickstart -k "$GW_LABEL"
+        step last_vm "$now"
+      else
+        say "action=none reason=vm-restart-cooldown"
+      fi
+      step stage 0
     else
-      say "escalation aborted: ts-rebind failed (LAN ssh to the gateway as gwadmin?). Stage stays at 0."
+      snapshot
+      if act ts-rebind ssh_gw sudo -n tailscale debug rebind; then
+        step stage 1
+      else
+        say "escalation aborted: ts-rebind failed (LAN ssh to the gateway as gwadmin?). Stage stays at 0."
+      fi
     fi ;;
   1)
     if (( now - $(get last_ts_restart) >= CD_TS_RESTART )); then

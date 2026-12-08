@@ -114,10 +114,16 @@ case ${1:-} in
   copy)
     _m limactl "$@"
     src=${@: -2:1}
-    [[ ${@: -1} == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: ${@: -1}" >&2; exit 97; }
-    # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
-    [[ $src == /Users/vmhost/meg-staging/guest && -d $SIM/meg-staging ]] || { echo "limactl stub: nothing in vmhost's staging folder to copy: $src" >&2; exit 96; }
-    rm -rf "$SIM/staged" && cp -R "$SIM/meg-staging" "$SIM/staged" ;;
+    dst=${@: -1}
+    if [[ $dst == gw:/var/tmp/meg/mihomo-config.yaml ]]; then
+      [[ $src == /Users/vmhost/meg-staging/mihomo-config.yaml && -f $SIM/meg-staging-sub ]] || { echo "limactl stub: missing staged sub config: $src" >&2; exit 96; }
+      cp "$SIM/meg-staging-sub" "$SIM/staged-sub.yaml"
+    else
+      [[ $dst == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: $dst" >&2; exit 97; }
+      # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
+      [[ $src == /Users/vmhost/meg-staging/guest && -d $SIM/meg-staging ]] || { echo "limactl stub: nothing in vmhost's staging folder to copy: $src" >&2; exit 96; }
+      rm -rf "$SIM/staged" && cp -R "$SIM/meg-staging" "$SIM/staged"
+    fi ;;
   shell)
     shift
     [[ ${1:-} == --workdir ]] && shift 2
@@ -150,9 +156,24 @@ case ${1:-} in
       "cat /etc/nftables.conf") printf 'define MINI_TS_IP = %s\n' "$(cat "$SIM/mini_in_vm" 2>/dev/null)" ;;
       "cat /etc/ssh/ssh_host_ed25519_key.pub")
         echo "ssh-ed25519 AAAASTUBHOSTKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY root@exit-gateway" ;;
-      "gw-ctl wait") [[ $a3 =~ ^[0-9]+$ ]] || { echo "limactl stub: gw-ctl wait needs a number" >&2; exit 97; }; echo 3 ;;
+      "gw-ctl wait") [[ $a3 =~ ^[0-9]+$ ]] || { echo "limactl stub: gw-ctl wait needs a number" >&2; exit 97; }; echo 12 ;;
       "gw-ctl nodes") printf '1 * Tokyo 01\n2   Osaka 02\n3   New York 03\n' ;;
-      "gw-ctl select") _m vm "$@"; [[ $a3 == 2 ]] && echo "Osaka 02" ;;
+      "gw-ctl select") _m vm "$@"; [[ $a3 == 2 ]] && echo "Osaka 02" || echo "$a3" ;;
+      "gw-ctl country")
+        _m vm "$@"
+        case "$(printf '%s' "$a3" | tr 'a-z' 'A-Z')" in
+          US) echo "US-Auto" ;;
+          JP) echo "JP-Auto" ;;
+          AUTO) echo "Auto-Fastest" ;;
+          *) echo "unknown country" >&2; exit 2 ;;
+        esac ;;
+      "gw-ctl groups")
+        printf '{"AI-Claude":{"count":6,"leak":false,"now":"AI-Claude-Auto"},"AI-Google":{"count":5,"leak":false,"now":"AI-Google-Auto"},"AI-OpenAI":{"count":6,"leak":false,"now":"AI-OpenAI-Auto"},"AI-Safe-Auto":{"count":10,"leak":false,"now":"US-01"},"Auto-Fastest":{"count":12,"leak":false,"now":"US-01"},"EXIT":{"count":10,"leak":false,"now":"Auto-Fastest"},"JP-Auto":{"count":3,"leak":false,"now":"JP-01"},"US-Auto":{"count":4,"leak":false,"now":"US-01"}}\n' ;;
+      "gw-ctl refresh") _m vm "$@"; echo 12 ;;
+      "gw-ctl apply-sub")
+        _m vm "$@"
+        [[ -s $SIM/staged-sub.yaml ]] || { echo "limactl stub: staged sub missing" >&2; exit 94; }
+        echo applied ;;
       "gw-ctl status") sed "s/MINI/$(cat "$SIM/mini_in_vm" 2>/dev/null)/" "$SIM/health.json" ;;   # MINI: the address the VM's firewall holds
       "gw-ctl set-mini-ts-ip") _m vm "$@"; echo "$a3" > "$SIM/mini_in_vm"; echo set ;;
       "ip -4")
@@ -270,8 +291,39 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q curl "$@"   # a plain request: it reads
-url=; while (( $# )); do case $1 in http*) url=$1 ;; esac; shift; done
+url=; proxy=; stdin_cfg=0
+while (( $# )); do
+  case $1 in
+    --proxy) proxy=$2; shift ;;
+    -K) [[ ${2:-} == - ]] && stdin_cfg=1; shift ;;
+    http*) url=$1 ;;
+  esac
+  shift
+done
+if (( stdin_cfg )); then
+  cat >/dev/null
+  if _s curl_sub_v2ray; then
+    printf 'dm1lc3M6Ly9leGFtcGxlCg=='
+    exit 0
+  elif _s curl_sub_html; then
+    printf '<!doctype html><html><body>Login</body></html>'
+    exit 0
+  fi
+  printf 'proxies:\n  - {name: "剩余流量: 500GB", type: ss, server: 1.1.1.1, port: 443}\n  - {name: "🇺🇸 US Los Angeles 01", type: vmess, server: 1.1.1.2, port: 443}\n  - {name: "🇯🇵 JP Tokyo 01", type: vmess, server: 1.1.1.3, port: 443}\n  - {name: "🇩🇪 DE Frankfurt 01", type: vmess, server: 1.1.1.4, port: 443}\n'
+  exit 0
+fi
 case $url in
+  *cdn-cgi/trace*)
+    if [[ -n $proxy ]]; then
+      printf 'ip=203.0.113.10\nloc=US\n'
+    else
+      printf 'ip=198.51.100.5\nloc=CN\n'
+    fi
+    exit 0 ;;
+  *api.anthropic.com*) code=$(cat "$SIM/curl_ant" 2>/dev/null || echo 401) ;;
+  *api.openai.com*) code=$(cat "$SIM/curl_oai" 2>/dev/null || echo 401) ;;
+  *generativelanguage.googleapis.com*) code=$(cat "$SIM/curl_ggl" 2>/dev/null || echo 200) ;;
+  *api.github.com*) code=$(cat "$SIM/curl_gh" 2>/dev/null || echo 200) ;;
   *gstatic*) code=$(cat "$SIM/curl_inet" 2>/dev/null || echo 204) ;;
   *) code=$(cat "$SIM/curl_lan" 2>/dev/null || echo 204) ;;
 esac
@@ -452,6 +504,7 @@ case $dst in
   /Users/vmhost/.lima/_config/networks.yaml) cp "$src" "$SIM/networks.yaml" ;;
   /Users/vmhost/.lima/gw/lima.yaml) if [[ $src == */lima.yaml.before-switch ]]; then cp "$SIM/lima.yaml.before-switch" "$SIM/lima.yaml"; else cp "$src" "$SIM/lima.yaml"; fi ;;   # new, or the old one back
   /Users/vmhost/exit-gateway.yaml) cp "$src" "$SIM/exit-gateway.yaml" ;;
+  /Users/vmhost/meg-staging/mihomo-config.yaml) cp "$src" "$SIM/meg-staging-sub" ;;
   /Library/LaunchDaemons/*) mkdir -p "$SIM/plists"; cp "$src" "$SIM/plists/${dst##*/}" ;;
 esac
 exit 0
