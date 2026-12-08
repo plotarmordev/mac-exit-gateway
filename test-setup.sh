@@ -157,6 +157,9 @@ chk "gw-policy.sh: the same commands as the verified one, only comments differ" 
 chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_hash "$KIT_SRC/guest/sysctl-gateway.conf")" = 8679cfbafd3c03e5ae728ce5c68ecdc6d506bbcb27740470de142e253b250f2c
 chk "modules-load-gateway.conf: the same modules as the verified one" test "$(body_hash "$KIT_SRC/guest/modules-load-gateway.conf")" = df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3
 chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = 311af0018e07f8921ed62b360167c7736de4e07553f4e131e1e98a31bed0d09b
+chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stall)" bash -c '! grep -Eq "^[[:space:]]*stack:[[:space:]]*(system|mixed)([[:space:]#]|$)" "$1/templates/mihomo-config.yaml"' _ "$KIT_SRC"
+chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
+chk "gw-mihomo.service re-attaches TUN routes on every restart" grep -qx 'ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route' "$KIT_SRC/guest/gw-mihomo.service"
 chk "every constant the scripts use is defined (they run with set -u: a missing one stops an install)" defined_constants
 chk "no personal path, key or token in the kit; every long hex string is a known checksum" privacy_scan
 scratch=$(mktemp -d "$WORK/privacy.XXXXXX"); mkdir "$scratch/tests"; printf 'x\n' > "$scratch/README.md"
@@ -215,6 +218,7 @@ chk "mihomo fetches the subscription itself" test "$(yaml_get 'd["proxy-provider
 chk "the subscription link reached mihomo's provider slot" test "$(yaml_get 'd["proxy-providers"]["subscription"]["url"]' "$(r guest/mihomo-config.yaml)")" = "$URL"
 chk "the controller secret is in the mihomo config" test "$(yaml_get 'd["secret"]' "$(r guest/mihomo-config.yaml)")" = "$SEC"
 chk "the controller listens on loopback only" test "$(yaml_get 'd["external-controller"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:9090
+chk "exit-node TCP uses TPROXY :7893 and TUN uses stack: gvisor (never system/mixed)" test "$(yaml_get 'str(d["tproxy-port"]) + ":" + d["tun"]["stack"] + ":" + str(d["tun"]["auto-route"])' "$(r guest/mihomo-config.yaml)")" = "7893:gvisor:False"
 chk "fake-IP DNS on 127.0.0.1:1053" test "$(yaml_get 'd["dns"]["listen"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:1053
 chk "the SNI sniffer is on" test "$(yaml_get 'd["sniffer"]["enable"]' "$(r guest/mihomo-config.yaml)")" = True
 chk "loopback and 0.0.0.0/8 are rejected for clients" grep -qF -e 'IP-CIDR,0.0.0.0/8,REJECT,no-resolve' -e 'IP-CIDR,127.0.0.0/8,REJECT,no-resolve' "$(r guest/mihomo-config.yaml)"

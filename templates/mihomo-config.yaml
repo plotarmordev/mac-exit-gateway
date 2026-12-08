@@ -23,7 +23,9 @@ allow-lan: true
 bind-address: "*"           # nftables decides who may connect: the home LAN and the Mac itself only
 mixed-port: 7890            # home-LAN fast path (+ the Mac's canary)
 tproxy-port: 7893           # exit-node TCP: nftables TPROXY (nft-gateway.nft)
-external-controller: 127.0.0.1:9090   # loopback only: the secret below protects it
+external-controller: 127.0.0.1:9090   # loopback only: the secret below protects it.
+                                      # Never hot-reload config via PUT /configs (can leave TUN
+                                      # unconfigured): validate with `mihomo -t` and restart gw-mihomo.
 secret: {{CONTROLLER_SECRET}}
 find-process-mode: "off"
 geo-auto-update: false
@@ -71,9 +73,10 @@ sniffer:                    # TLS SNI / HTTP Host of connections to fake IPs: do
     TLS: { ports: [443, 8443] }
     HTTP: { ports: [80, 8080-8880] }
 
-tun:                        # exit-node UDP (gw-policy.sh routes it here). TCP never: TPROXY.
-  enable: true
-  stack: system
+tun:                        # exit-node UDP, DNS hijack, and guest fake-IP flows. Exit-node TCP
+  enable: true              # uses kernel TPROXY (:7893), never the TUN.
+  stack: gvisor             # never system/mixed: those funnel TCP onto one local listener and stall
+                            # on source-port TIME_WAIT reuse under high connection rates.
   device: Meta
   gso: true
   gso-max-size: 65536
