@@ -54,6 +54,9 @@ pub struct Config {
     pub fo_primary_proxy: String,
     pub fo_endpoints: Vec<String>,
     pub fo_timeout: Duration,
+    /// Latency budget of one endpoint probe: an answer slower than this counts as no answer,
+    /// so a degraded (slow but alive) node fails over exactly like a dead one.
+    pub fo_slow_ms: u32,
     pub fo_fail_streak: u32,
     pub fo_failback: Duration,
     /// Settings that were downgraded instead of refusing to start (logged once at start).
@@ -97,6 +100,7 @@ const KEYS: &[(&str, &str)] = &[
     // read as a geo block and failed a healthy node over.
     ("fo-endpoints", "http://cp.cloudflare.com/generate_204,http://www.gstatic.com/generate_204"),
     ("fo-timeout-ms", "4000"),
+    ("fo-slow-ms", "1500"),
     ("fo-fail-streak", "2"),
     ("fo-failback-s", "30"),
 ];
@@ -220,6 +224,7 @@ impl Config {
             fo_primary_proxy: g("fo-primary-proxy").into(),
             fo_endpoints,
             fo_timeout: ms(g("fo-timeout-ms"), "fo-timeout-ms")?,
+            fo_slow_ms: num(g("fo-slow-ms"), "fo-slow-ms")?,
             fo_fail_streak: num(g("fo-fail-streak"), "fo-fail-streak")?,
             fo_failback: secs(g("fo-failback-s"), "fo-failback-s")?,
             warnings,
@@ -258,6 +263,8 @@ mod tests {
         assert_eq!(c.ts_restart_cooldown, Duration::from_secs(900));
         assert_eq!(c.fo_tick, Duration::from_millis(5000));
         assert_eq!(c.fo_failback, Duration::from_secs(30));
+        assert_eq!(c.fo_slow_ms, 1500);
+        assert!(c.fo_slow_ms < c.fo_timeout.as_millis() as u32, "the slow budget must be reachable inside the probe timeout");
         assert_eq!(c.reapply_cmd, s(&["/usr/local/lib/gw/gw-policy.sh", "reapply"]));
     }
 

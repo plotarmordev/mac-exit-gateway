@@ -92,20 +92,25 @@ pub fn run(argv: &[String], timeout: Duration) -> (bool, Duration) {
     }
 }
 
-/// Probe HTTP status through an HTTP(S) proxy with curl (TLS without a TLS dependency;
-/// this plane runs every 5 s, so one fork per endpoint is cheap). None = no response.
-pub fn curl_status(url: &str, proxy: &str, timeout: Duration) -> Option<u16> {
+/// Probe HTTP status and total time through an HTTP(S) proxy with curl (TLS without a TLS
+/// dependency; this plane runs every 5 s, so one fork per endpoint is cheap).
+/// Some((status, elapsed_ms)); None = no response. The elapsed time matters as much as the
+/// status: a node that answers a generate_204 only after seconds is degraded, and traffic
+/// must move off it exactly as off a dead one.
+pub fn curl_probe(url: &str, proxy: &str, timeout: Duration) -> Option<(u16, u32)> {
     let out = Command::new("curl")
-        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time"])
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--max-time"])
         .arg(format!("{:.1}", timeout.as_secs_f64()))
         .args(["--proxy", proxy, url])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    match String::from_utf8_lossy(&out.stdout).trim().parse::<u16>() {
-        Ok(0) | Err(_) => None,
-        Ok(c) => Some(c),
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (code, secs) = text.trim().split_once(' ')?;
+    match (code.parse::<u16>(), secs.parse::<f64>()) {
+        (Ok(0), _) | (Err(_), _) | (_, Err(_)) => None,
+        (Ok(c), Ok(s)) => Some((c, (s * 1000.0) as u32)),
     }
 }
 

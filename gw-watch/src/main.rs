@@ -418,13 +418,14 @@ mod linux {
         (r.status == 200).then(|| http::json_str(&r.body, "now").map(str::to_string))?
     }
 
-    /// Both endpoints through `proxy` (in parallel), HTTP status per endpoint.
+    /// Both endpoints through `proxy` (in parallel), HTTP status per endpoint. An answer slower
+    /// than cfg.fo_slow_ms counts as no answer: a degraded node fails over like a dead one.
     fn probe_endpoints(cfg: &Config, proxy: &str) -> Vec<Probe> {
         thread::scope(|s| {
             let hs: Vec<_> = cfg.fo_endpoints.iter()
-                .map(|u| s.spawn(move || sys::curl_status(u, proxy, cfg.fo_timeout)))
+                .map(|u| s.spawn(move || sys::curl_probe(u, proxy, cfg.fo_timeout)))
                 .collect();
-            hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+            hs.into_iter().map(|h| crate::planes::live(h.join().unwrap_or(None), cfg.fo_slow_ms)).collect()
         })
     }
 

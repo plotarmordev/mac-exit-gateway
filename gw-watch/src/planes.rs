@@ -196,6 +196,17 @@ pub fn node_bad(probes: &[Probe]) -> bool {
     probes.iter().all(|p| !matches!(p, Some(c) if (200..400).contains(c)))
 }
 
+/// Timed probe -> the status the failover logic may trust. A node that answers, but only
+/// after more than `slow_budget_ms`, is degraded: interactive traffic stalls on it exactly
+/// as on a dead one, so its answer counts as no answer. Without this a 3-second node stays
+/// primary forever — it never hard-fails, it is just slow.
+pub fn live(timed: Option<(u16, u32)>, slow_budget_ms: u32) -> Probe {
+    match timed {
+        Some((code, ms)) if ms <= slow_budget_ms => Some(code),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FoAction {
     None,
@@ -475,6 +486,22 @@ mod tests {
         assert!(node_bad(&[Some(502), None]));
         assert!(node_bad(&[Some(204), Some(451)])); // geo block on either endpoint
         assert!(node_bad(&[Some(403), Some(200)]));
+    }
+
+    #[test]
+    fn slow_answers_count_as_no_answer() {
+        // a degraded node never hard-fails a generate_204 — it is just slow. Its answer must
+        // count as no answer, or it stays primary forever.
+        assert_eq!(live(Some((204, 300)), 1500), Some(204));
+        assert_eq!(live(Some((204, 1500)), 1500), Some(204)); // at the budget: still fine
+        assert_eq!(live(Some((204, 3000)), 1500), None); // 3 s node: dead for failover purposes
+        assert_eq!(live(Some((451, 3000)), 1500), None);
+        assert_eq!(live(None, 1500), None);
+        // both endpoints slow -> node bad, failover walks off it; one fast endpoint -> not bad
+        let slow = [live(Some((204, 2800)), 1500), live(Some((200, 2500)), 1500)];
+        assert!(node_bad(&slow));
+        let mixed = [live(Some((204, 2800)), 1500), live(Some((200, 400)), 1500)];
+        assert!(!node_bad(&mixed));
     }
 
     #[test]

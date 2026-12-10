@@ -123,7 +123,8 @@ proxy-groups:
       - HK-Auto
       - Manual-Pick
 
-  # ---- Dedicated AI-safe routing groups (sticky 10m / 150ms tolerance, zero IP flap) ----
+  # ---- Dedicated AI-safe routing groups (url-test: a degraded-but-alive node is demoted ----
+  # ---- within one interval; the 80ms tolerance keeps flap minimal without gluing to slow) ----
   - name: AI-Claude
     type: select
     proxies:
@@ -136,9 +137,11 @@ proxy-groups:
       - Manual-Pick
 
   - name: AI-Claude-Auto
-    type: fallback
+    type: url-test
     url: https://cp.cloudflare.com/generate_204
-    interval: 300
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
     proxies:
       - US-Auto
@@ -159,9 +162,11 @@ proxy-groups:
       - Manual-Pick
 
   - name: AI-OpenAI-Auto
-    type: fallback
+    type: url-test
     url: https://cp.cloudflare.com/generate_204
-    interval: 300
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
     proxies:
       - US-Auto
@@ -182,9 +187,11 @@ proxy-groups:
 
   # Excludes SG (commonly geo-blocked by Google/Gemini on shared nodes) plus HK/CN/RU/etc.
   - name: AI-Google-Auto
-    type: fallback
+    type: url-test
     url: https://www.gstatic.com/generate_204
-    interval: 300
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
     proxies:
       - JP-Auto
@@ -210,9 +217,10 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
-    lazy: true
+    interval: 180
+    tolerance: 80
+    timeout: 3000
+    lazy: false
 
   - name: AI-Safe-Auto
     type: url-test
@@ -220,8 +228,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|\\bHK\\b|🇨🇳|中国|China|\\bCN\\b|🇲🇴|澳门|Macau|Macao|\\bMO\\b|🇷🇺|俄罗斯|Russia|\\bRU\\b|🇧🇾|白俄|Belarus|\\bBY\\b|🇰🇵|朝鲜|\\bKP\\b|🇮🇷|伊朗|Iran|\\bIR\\b|🇸🇾|叙利亚|\\bSY\\b|🇨🇺|古巴|\\bCU\\b)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: AI-Safe-NoSG
@@ -230,8 +239,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇸🇬|新加坡|狮城|Singapore|\\bSG\\b|🇭🇰|香港|Hong.?Kong|\\bHK\\b|🇨🇳|中国|China|\\bCN\\b|🇲🇴|澳门|Macau|Macao|\\bMO\\b|🇷🇺|俄罗斯|Russia|\\bRU\\b|🇧🇾|白俄|Belarus|\\bBY\\b|🇰🇵|朝鲜|\\bKP\\b|🇮🇷|伊朗|Iran|\\bIR\\b|🇸🇾|叙利亚|\\bSY\\b|🇨🇺|古巴|\\bCU\\b)"
     empty-fallback: REJECT
     url: https://www.gstatic.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: US-Auto
@@ -241,8 +251,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: JP-Auto
@@ -252,8 +263,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: EU-Auto
@@ -263,8 +275,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: TW-Auto
@@ -274,8 +287,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: SG-Auto
@@ -285,8 +299,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: KR-Auto
@@ -296,8 +311,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: HK-Auto
@@ -307,8 +323,9 @@ proxy-groups:
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
-    interval: 600
-    tolerance: 150
+    interval: 180
+    tolerance: 80
+    timeout: 3000
     lazy: true
 
   - name: Manual-Pick

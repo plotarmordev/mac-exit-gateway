@@ -9,4 +9,4 @@ f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826  the firewall s
 53076cc4759c14586e2cfc3d6f9c048b5d4d8fd6a55aff0ef2749dc86b0ffbcc  guest/gw-policy.sh: its commands without comments (v3 + UDP GRO + RPS/RFS)
 b8b621c699e816ca19a888df7d0a983e5cdd06732a1d56996f444a4cc83278e6  guest/sysctl-gateway.conf: its settings without comments (v3 + thin-stream/RFS)
 df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3  guest/modules-load-gateway.conf: its modules without comments
-d3aee5261b73754085dbbc177f9255ad48d61fd5f6db43183da471d2723a0c8f  bin/gw-watch-linux-arm64: prebuilt stripped static Linux ARM64 watchdog binary
+b5c7c08cd5e1334fd66ae923e9977881cec48752d7d9147b8a7139a675e69f83  bin/gw-watch-linux-arm64: prebuilt stripped static Linux ARM64 watchdog binary
