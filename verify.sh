@@ -71,13 +71,15 @@ if [[ -n $gwts ]]; then
 else
   soft "the gateway has no tailnet address yet (setup.sh did not finish)"
 fi
-loaded() { as_root_q launchctl print "system/$1" | grep -q 'state ='; }
+# A command's output is taken whole before it is searched, never piped into `grep -q`: grep
+# stops at the first hit, the command dies writing the rest, and with pipefail the check fails.
+loaded() { grep -q 'state =' <<< "$(as_root_q launchctl print "system/$1")"; }
 check "the gateway's boot daemon is loaded (the VM comes back after a power cut)" 'loaded "$LIMA_LABEL"'
 check "link-watch is loaded" 'loaded "$LINKWATCH_LABEL"'
 if [[ -n ${ENV_GW_LAN_IP:-} ]]; then check "the canary is loaded" 'loaded "$CANARY_LABEL"'; fi
-check "the Mac restarts by itself after a power cut (pmset autorestart 1)" 'pmset -g | grep -q "autorestart *1"'
-check "the Mac never sleeps (pmset sleep 0)" 'pmset -g | grep -Eq "^[[:space:]]+sleep +0( |$)"'
-if fdesetup status 2>/dev/null | grep -q "FileVault is Off"; then pass "FileVault is off: the Mac boots alone after a power cut"
+check "the Mac restarts by itself after a power cut (pmset autorestart 1)" 'grep -q "autorestart *1" <<< "$(pmset -g)"'
+check "the Mac never sleeps (pmset sleep 0)" 'grep -Eq "^[[:space:]]+sleep +0( |$)" <<< "$(pmset -g)"'
+if grep -q "FileVault is Off" <<< "$(fdesetup status 2>/dev/null)"; then pass "FileVault is off: the Mac boots alone after a power cut"
 else soft "FileVault is on: after a power cut the Mac waits at its login screen for a password, and the gateway starts only after that"; fi
 if [[ ${ENV_STAGE:-} == wired-ethernet ]]; then check "the wired port $ENV_WIRED_IF has a link" 'link_active "$ENV_WIRED_IF"'; fi
 
