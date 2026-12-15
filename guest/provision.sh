@@ -18,7 +18,7 @@ MIHOMO_URL=https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo
 MIHOMO_SHA256=daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f
 TS_CODENAME=resolute   # Ubuntu 26.04: the image the VM is made from
 TS_KEY_URL=https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg
-TS_KEY_SHA256=3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
+TS_KEY_SHA256=3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39   # a public checksum, no secret (gitleaks:allow)
 UNITS=(nftables.service gw-policy.service tailscaled.service gw-mihomo.service gw-watch.service)
 
 die() { echo "provision: $*" >&2; exit 1; }

@@ -19,14 +19,14 @@ Inside the VM:
 | `nodes.sh` | Day-2 country switching, AI group inspection, 2-second `set-sub` hot swap, loopback `dashboard` |
 | `verify.sh` | Read-only health, firewall, zero-leak, and AI geo-block verification |
 | `switch-to-ethernet.sh` | Safe migration from `desk-wifi` (`vzNAT`) to `wired-ethernet` (`lima: bridged`) with automatic rollback |
-| `uninstall.sh` | Complete removal (leaves `~/.config/mac-exit-gateway/` untouched) |
+| `uninstall.sh` | Complete removal (leaves `~/.config/mac-exit-gateway/` untouched; keeps the `vmhost` account, Lima's sudoers file and `socket_vmnet` when another Lima VM lives in that account) |
 | `bin/gw-watch-linux-arm64` | Prebuilt stripped static Linux ARM64 watchdog + `.sha256` checksum |
 | `lib/common.sh` | Shared helpers, template rendering, subscription preflight, external overlay merger |
 | `templates/` | Mihomo, Lima, LaunchDaemon, and nftables templates |
 | `guest/` | VM firewall, policy routing, sysctl, netplan, systemd units, `provision.sh`, `gw-ctl` |
 | `host/` | Host canary, link-watch, newsyslog config, and host unit tests |
 | `gw-watch/` | Rust watchdog source and unit tests |
-| `test-setup.sh` | Full sandboxed end-to-end test suite (makes zero live changes to the Mac) |
+| `test-setup.sh` | Full sandboxed end-to-end test suite (makes zero live changes to the Mac): syntax, optional `shellcheck`, checksums, privacy scan (paths, mail addresses, tokens, addresses outside `tests/known-addresses.txt`, anything of the Mac it runs on), and every script against stand-ins |
 
 ## Optional External Personal Overlay (Outside Git)
 

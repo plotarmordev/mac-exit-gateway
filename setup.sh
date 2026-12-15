@@ -20,13 +20,20 @@ while (( $# )); do
     --yes) YES=1 ;;
     --ask) ASK=1 ;;
     --build-watch) BUILD_WATCH=1 ;;
-    --stage) STAGE_OPT=${2:-}; shift ;;
+    --stage) (( $# >= 2 )) || die "--stage needs desk-wifi or wired-ethernet"; STAGE_OPT=$2; shift ;;
     -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
   shift
 done
 [[ -z $STAGE_OPT || $STAGE_OPT == desk-wifi || $STAGE_OPT == wired-ethernet ]] || die "--stage needs desk-wifi or wired-ethernet"
+# The staged gateway files hold the subscription link. Should the install stop while they sit
+# in $VMHOST's folder, they are deleted on the way out.
+STAGED=0
+cleanup() {
+  if (( STAGED )); then sudo -n rm -rf "$VMHOST_HOME/meg-staging" 2>/dev/null || true; fi
+  sudo_keepalive_stop
+}
 
 title "Mac mini exit gateway: setup"
 if (( DRY )); then note "Dry run: nothing outside this folder is changed. Every command is printed instead."; fi
@@ -175,13 +182,15 @@ if (( ! DRY )); then
   say "macOS will now ask for your Mac password once (needed to install background services)."
   sudo -v || die "The install needs your Mac password."
   sudo_keepalive_start
-  trap sudo_keepalive_stop EXIT
+  trap cleanup EXIT
 fi
 
 # ---- 3. Tailscale on this Mac ----------------------------------------------------------------
 title "3/7  Tailscale on this Mac (Sign-in 1 of 2)"
-if [[ -d /Applications/Tailscale.app ]]; then
+if [[ -d $TS_APP ]]; then
   warn "The Tailscale app is installed on this Mac. Two Tailscale variants on one Mac conflict, and that app does not run before anybody logs in. Quit it now (its menu: Quit Tailscale); remove it when this is done."
+  # --yes never answers this one: on a Mac that lives on the app, the second variant cuts it off.
+  if (( ! DRY )) && (( YES )); then die "Nothing was changed. The Tailscale app is installed: remove it first, or run setup.sh without --yes and confirm."; fi
   if (( ! DRY )) && ! confirm "Continue anyway?"; then die "Nothing was changed. Quit the Tailscale app and run setup.sh again."; fi
 fi
 # Asked as root, which is true for every folder; a stand-in can answer it too.
@@ -311,7 +320,7 @@ if vm_exists; then
   fi
 else
   lima create --name "$VM" "$VMHOST_HOME/exit-gateway.yaml" || die "The VM could not be made (Lima's message is above). Run setup.sh again."
-  say "Starting the VM. The first time it also downloads the system image (about 600 MB)."
+  say "Starting the VM. The first time it also downloads the system image (about 940 MB)."
   lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
 fi
 if (( ! DRY )); then vm_wait_ready || die "The VM does not answer.  limactl start $VM  shows why; run setup.sh again afterwards."; fi
@@ -319,6 +328,7 @@ if (( ! DRY )); then vm_wait_ready || die "The VM does not answer.  limactl star
 # 6e. the gateway software inside the VM. The staged folder goes through a private folder
 # of $VMHOST (only root and $VMHOST can read it) and is deleted from the VM when done.
 say "-- the gateway software inside the VM (firewall, mihomo, watchdog, Tailscale)"
+(( DRY )) || STAGED=1
 as_root mkdir -p "$VMHOST_HOME/meg-staging"
 as_root rm -rf "$VMHOST_HOME/meg-staging/guest"
 as_root cp -R "$RENDERED/guest" "$VMHOST_HOME/meg-staging/"
@@ -329,17 +339,23 @@ lima copy -r "$VMHOST_HOME/meg-staging/guest" "$VM:/var/tmp/meg/"
 # limactl copy puts the folder into the target folder, as scp -r does: /var/tmp/meg/guest.
 gw bash /var/tmp/meg/guest/provision.sh
 as_root rm -rf "$VMHOST_HOME/meg-staging"
+STAGED=0
 
-# 6f. the gateway joins the tailnet as an exit node (Sign-in 2 of 2).
+# 6f. the gateway joins the tailnet as an exit node (Sign-in 2 of 2). Its tailnet name is given
+# here: Lima names the VM lima-gw and takes no other name.
 say "-- Tailscale inside the VM (Sign-in 2 of 2)"
-if [[ $(gw_q tailscale status --json | json 'd.get("BackendState")' 2>/dev/null || true) != Running ]]; then
+gw_ts=$(gw_q tailscale status --json || true)
+if [[ $(json 'd.get("BackendState")' <<< "$gw_ts" 2>/dev/null || true) != Running ]]; then
   if (( DRY )); then
     say "The gateway is not on your tailnet yet. It would join it as an exit node (Sign-in 2 of 2):"
-    gw tailscale up --advertise-exit-node
+    gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME"
   else
-    say "Sign-in 2 of 2 (exit-gateway VM): connects the virtual gateway your phone and laptop will use."
-    ts_login gw tailscale up --advertise-exit-node || die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
+    say "Sign-in 2 of 2 ($GW_HOSTNAME VM): connects the virtual gateway your phone and laptop will use."
+    ts_login gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME" || die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
   fi
+elif [[ $(json '(d.get("Self") or {}).get("HostName")' <<< "$gw_ts" 2>/dev/null || true) != "$GW_HOSTNAME" ]]; then
+  gw tailscale set "--hostname=$GW_HOSTNAME"   # a gateway that joined under Lima's name
+  (( DRY )) || ok "The gateway is now named $GW_HOSTNAME in your tailnet"
 fi
 for (( i = 0; i < 30; i++ )); do
   ENV_GW_TS_IP=$(gw_q tailscale ip -4 | head -1 || true)

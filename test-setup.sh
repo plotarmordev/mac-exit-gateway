@@ -14,6 +14,7 @@
 
 set -u
 KIT_SRC=$(cd "$(dirname "$0")" && pwd)
+KIT_SRC_REAL=$KIT_SRC
 FAST=0
 [[ ${1:-} == --fast ]] && FAST=1
 source "$KIT_SRC/tests/lib.sh"
@@ -41,7 +42,7 @@ body_hash() { sed -E 's/#.*$//' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+
 
 section() { printf '\n== %s\n' "$*"; }
 snapshot() {
-  { "$REAL_LIMACTL" list -q 2>&1 | sort
+  { "$REAL_LIMACTL" list -q 2>/dev/null | sort   # (its "no instance" warning carries the time of day)
     ls /Library/LaunchDaemons 2>&1 | sort
     /usr/bin/id vmhost 2>&1
     ls -d /opt/socket_vmnet 2>&1
@@ -85,14 +86,18 @@ json.dump(good, open(out, "w"))
 EOF
 }
 
-privacy_scan() {  # no personal path, no key or token, and only the kit's own checksums.
-  # Generated files (.env, rendered/) can hold the subscription link: they are not read, and
-  # a hit is reported by its place only, never by its content.
+# kit_files: every file of the kit a friend would get. Generated files (.env, rendered/) can
+# hold the subscription link: they are never read.
+kit_files() {
+  cd "$KIT_SRC" && find . -type f ! -path './.git/*' ! -path './.git' ! -path './rendered/*' ! -name '.env*' \
+    ! -name '*.secret' ! -path './gw-watch/target/*' ! -path './bin/gw-watch-linux-arm64' | sort
+}
+privacy_scan() {  # no personal path, mail address, key or token; only the kit's own checksums
+  # and sample addresses. A hit is reported by its place only, never by its content.
   local files bad allow h re
-  files=$(cd "$KIT_SRC" && find . -type f ! -path './.git/*' ! -path './rendered/*' ! -name '.env*' \
-    ! -name '*.secret' ! -path './gw-watch/target/*' ! -path './bin/gw-watch-linux-arm64' \
-    ! -name 'known-hashes.txt' ! -name 'verified-files.sha256' | sort)
+  files=$(kit_files | grep -v -e '/known-hashes.txt$' -e '/verified-files.sha256$' -e '/known-addresses.txt$')
   for re in '/Users/[A-Za-z0-9_.-]+' 'BEGIN [A-Z ]*PRIVATE KEY|://[^/[:space:]]+:[^/[:space:]@]+@' \
+           '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|[A-Za-z0-9-]+\.ts\.net' \
            '\b(sk|pk|ghp|gho|xox[bp]|tskey)[-_][A-Za-z0-9]{20,}|[?&](token|secret|key|auth|password|sig|access_token)=[A-Za-z0-9_-]{12,}'; do
     bad=$(cd "$KIT_SRC" && grep -nHE "$re" $files | grep -v '/Users/vmhost' | cut -d: -f1,2 | tr '\n' ' ')   # -H: the name, even with one file
     [[ -z $bad ]] || { echo "a personal path, key or token in (file:line): $bad"; return 1; }
@@ -103,6 +108,40 @@ privacy_scan() {  # no personal path, no key or token, and only the kit's own ch
     grep -qx "$h" <<< "$allow" || bad+="$h "
   done
   [[ -z $bad ]] || { echo "hex strings that are not a known checksum: $bad"; return 1; }
+  # Every IPv4 address is one of the kit's own (loopback, documentation and sample ranges, public
+  # DNS): a home or tailnet address of somebody looks the same and is on no list.
+  allow=$(cd "$KIT_SRC" && grep -ohE '^[0-9][0-9./]*' tests/known-addresses.txt 2>/dev/null | sort -u)
+  bad=$(cd "$KIT_SRC" && grep -nHoE '\b([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?\b' $files | while IFS=: read -r f n a; do
+    grep -qxF "$a" <<< "$allow" || printf '%s:%s ' "$f" "$n"; done)
+  [[ -z $bad ]] || { echo "an address that is not in tests/known-addresses.txt (file:line): $bad"; return 1; }
+}
+# identity_scan: nothing of the Mac the tests run on is in the kit: its user, its name, its
+# addresses, its tailnet, its git author. The words are read from this Mac at run time (the kit
+# holds no list of them) and a hit is reported by its place only. Everyday words and the kit's
+# own sample addresses are no identity.
+identity_words() {
+  local ts
+  ts=$(command -v tailscale 2>/dev/null || ls /opt/homebrew/bin/tailscale "$HOME/.local/bin/tailscale" 2>/dev/null | head -1)
+  {
+    id -un; scutil --get LocalHostName; scutil --get ComputerName
+    git config --global user.email; git -C "$KIT_SRC" config user.email
+    ifconfig 2>/dev/null | awk '$1 == "inet" && $2 !~ /^127\./ { print $2 }'
+    [[ -z $ts ]] || "$ts" status --json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d.get("MagicDNSSuffix") or "")
+for u in (d.get("User") or {}).values(): print(u.get("LoginName") or "")
+for p in [d.get("Self") or {}] + list((d.get("Peer") or {}).values()):
+    for ip in p.get("TailscaleIPs") or []: print(ip)'
+  } 2>/dev/null | awk 'length($0) >= 4' | grep -vixE 'root|admin|user|vmhost|gwadmin|mac[ -]?mini|exit-gateway' \
+    | grep -vxF -f <(grep -oE '^[0-9][0-9./]*' "$KIT_SRC_REAL/tests/known-addresses.txt") | sort -u
+}
+identity_scan() {
+  local words bad
+  words=$(identity_words)
+  [[ -n $words ]] || return 0
+  bad=$(cd "$KIT_SRC" && grep -nHiwF -f <(printf '%s\n' "$words") $(kit_files) | cut -d: -f1,2 | sort -u | tr '\n' ' ')
+  [[ -z $bad ]] || { echo "something of this Mac (user, name, address, tailnet, git author) in (file:line): $bad"; return 1; }
 }
 
 # ==============================================================================================
@@ -221,7 +260,8 @@ chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stal
 chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
 chk "gw-mihomo.service re-attaches TUN routes on every restart" grep -qx 'ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route' "$KIT_SRC/guest/gw-mihomo.service"
 chk "every constant the scripts use is defined (they run with set -u: a missing one stops an install)" defined_constants
-chk "no personal path, key or token in the kit; every long hex string is a known checksum" privacy_scan
+chk "no personal path, mail address, key or token in the kit; every long hex string is a known checksum, every address a sample" privacy_scan
+chk "nothing of this Mac is in the kit (its user, name, addresses, tailnet, git author)" identity_scan
 scratch=$(mktemp -d "$WORK/privacy.XXXXXX"); mkdir "$scratch/tests"; printf 'x\n' > "$scratch/README.md"
 t=NOTAREAL   # a sample token, put together at run time: then this file itself holds none
 printf 'SUBSCRIPTION_URL=https://x.example/list?token=%s%s\n' "$t" "$t" > "$scratch/.env.tmp"
@@ -230,11 +270,31 @@ chk "the privacy scan does not read .env.tmp (it can hold the link after an inte
 printf '?token=%s%s\n' "$t" "$t" >> "$scratch/README.md"
 out=$(KIT_SRC="$scratch" privacy_scan 2>&1)
 chk "a token in the kit fails the privacy scan, named by place and never printed" bash -c '[[ -n $1 ]] && grep -q "README.md:2" <<< "$1" && ! grep -q NOTAREAL <<< "$1"' _ "$out"
+printf 'x\nwho%swhere.example\n' @ > "$scratch/README.md"   # (put together here: this file holds no mail address)
+out=$(KIT_SRC="$scratch" privacy_scan 2>&1)
+chk "a mail address in the kit fails the privacy scan" grep -q "README.md:2" <<< "$out"
+printf 'x\n192.168.%s.7\n' 77 > "$scratch/README.md"
+out=$(KIT_SRC="$scratch" privacy_scan 2>&1)
+chk "an address that is not one of the kit's samples fails the privacy scan" grep -q "known-addresses.txt (file:line): ./README.md:2" <<< "$out"
+printf 'x\nthe Mac of Zebrafish\n' > "$scratch/README.md"
+out=$(identity_words() { echo zebrafish; }; KIT_SRC="$scratch" identity_scan 2>&1)
+chk "a word of this Mac's identity in the kit fails the identity scan, named by place and never printed" bash -c 'grep -q "README.md:2" <<< "$1" && ! grep -qi zebrafish <<< "$1"' _ "$out"
 rm -rf "$scratch"
 chk "every file provision.sh installs from the stage exists in the kit" bash -c '
   for p in $(grep -o "\$SRC/[A-Za-z0-9_./-]*" "$1/guest/provision.sh" | sort -u | sed "s#\$SRC/##"); do
     [[ -f $1/guest/$p || $p == authorized_keys || $p == gw-watch || $p == gw-watch.env || $p == mihomo-config.yaml || $p == nftables.conf ]] || { echo "missing: $p"; exit 1; }
   done' _ "$KIT_SRC"
+# shellcheck, when this Mac has it (brew install shellcheck). Left out: SC1007 (`A= B=` is how
+# the kit sets empty values), SC2034/SC2154 (names read and set through eval and printf -v),
+# SC2024 (verify.sh keeps sudo's output in its own temp file on purpose).
+SHELLCHECK=${SHELLCHECK:-$(command -v shellcheck 2>/dev/null || true)}
+if [[ -n $SHELLCHECK ]]; then
+  chk "shellcheck finds nothing in the install scripts" bash -c 'cd "$1" && shift && "$@"' _ "$KIT_SRC" \
+    $SHELLCHECK -S warning -x -s bash -e SC1007,SC2034,SC2154,SC2024 setup.sh switch-to-ethernet.sh verify.sh uninstall.sh \
+    nodes.sh lib/common.sh guest/provision.sh host/mac-gw-canary.sh host/link-watch.sh
+else
+  note "shellcheck skipped: not installed (brew install shellcheck)"
+fi
 for t in gw-policy link-watch mac-gw-canary; do
   out=$(/bin/bash "$KIT_SRC/host/tests/test-$t.sh" 2>&1 | tail -1)
   chk "host tests: $out" grep -q ", 0 failed" <<< "$out"
@@ -315,7 +375,7 @@ chk "default desk-wifi install does NOT clone socket_vmnet" out_lacks "git clone
 for p in "tailscaled install-system-daemon" "tailscale up" \
          "dseditgroup -o create vmhost" \
          "limactl --tty=false create" "limactl --tty=false start gw" "provision.sh" \
-         "tailscale up --advertise-exit-node" "limactl autostart enable gw --condition=boot" \
+         "tailscale up --advertise-exit-node --hostname=exit-gateway" "limactl autostart enable gw --condition=boot" \
          "launchctl bootstrap system /Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
          "launchctl bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist" \
          "pmset -a sleep 0" ; do
@@ -458,15 +518,20 @@ chk "the gateway was staged into the VM before its installer ran" log_order "lim
 chk "the VM was logged into Tailscale after the installer" log_order "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up"
 chk "the group is made before its number is read (a missing group must not stop the install)" log_order "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost${L}PrimaryGroupID${L}504"
 chk "nothing from the private rendered/ folder is handed to vmhost (it could not read it)" bash -c '! grep " -u vmhost" "$1" | grep -q "/rendered/"' _ "$T/stub.log"
-if [[ -d /Applications/Tailscale.app ]]; then   # only on a Mac that has the app (this one does)
-  before=$(mut_size)
-  answers y n
-  kit setup.sh
-  chk "the installed Tailscale app is named" out_has "The Tailscale app is installed"
-  chk "answering no to it stops the install" rc_is 1
-  chk "and it says what to do" out_has "Quit the Tailscale app and run setup.sh again"
-  chk "nothing was changed by that" same_mut "$before"
-fi
+# A Mac that has the Tailscale app (the sandbox's stand-in for /Applications/Tailscale.app).
+mkdir "$T/sim/Tailscale.app"
+before=$(mut_size)
+answers y n
+kit setup.sh
+chk "the installed Tailscale app is named" out_has "The Tailscale app is installed"
+chk "answering no to it stops the install" rc_is 1
+chk "and it says what to do" out_has "Quit the Tailscale app and run setup.sh again"
+chk "nothing was changed by that" same_mut "$before"
+kit setup.sh --yes
+chk "--yes never installs a second Tailscale next to the app" rc_is 1
+chk "and it says what to do" out_has "run setup.sh without --yes"
+chk "nothing was changed by that" same_mut "$before"
+rmdir "$T/sim/Tailscale.app"
 sed -i '' '/^MINI_TS_IP=/d' "$T/repo/.env"
 : > "$T/sim/host_no_ip"
 before=$(mut_size)
@@ -488,7 +553,8 @@ chk "exit 0" rc_is 0
 chk "the account is not made twice" log_count "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" 1
 chk "the VM is not made twice" log_count "limactl${L}--tty=false${L}create${L}--name${L}gw" 1
 chk "this Mac signs in once" log_line_count "tailscale${L}up" 1
-chk "the gateway signs in once" log_line_count "vm${L}tailscale${L}up${L}--advertise-exit-node" 1
+chk "the gateway signs in once, under its tailnet name" log_line_count "vm${L}tailscale${L}up${L}--advertise-exit-node${L}--hostname=exit-gateway" 1
+chk "a gateway that has its name is not renamed" log_lacks "vm${L}tailscale${L}set"
 chk "the key is made once" log_count "sudo${L}ssh-keygen${L}-q" 1
 chk "it says the user exists" out_has "user vmhost exists"
 chk "it says the VM exists" out_has "VM gw exists"
@@ -498,6 +564,26 @@ rm -f "$T/sim/vm_running"
 kit setup.sh --yes
 chk "resuming a stopped VM starts it cleanly without a 10-minute hang" rc_is 0
 chk "stopped VM resume message printed" out_has "Starting the stopped VM"
+# A gateway that joined under Lima's own name (a kit before --hostname) gets its name.
+echo lima-gw > "$T/sim/vm_ts_up"
+kit verify.sh
+chk "verify.sh notes a gateway under Lima's name" out_has "the gateway is named lima-gw in your tailnet"
+kit setup.sh --yes
+chk "setup.sh renames it without a new sign-in" log_line_count "vm${L}tailscale${L}set${L}--hostname=exit-gateway" 1
+chk "no second sign-in for that" log_count "vm${L}tailscale${L}up" 1
+# This Mac was signed in before and Tailscale is only stopped: `tailscale up` shows no link.
+rm -f "$T/sim/host_ts_up"; : > "$T/sim/host_ts_signed_in"
+kit setup.sh --yes
+chk "Tailscale coming up without a sign-in link is a success" rc_is 0
+rm -f "$T/sim/host_ts_signed_in"
+# The installer inside the VM fails: the staged files (with the link) do not stay on the Mac.
+: > "$T/sim/provision_fails"
+kit setup.sh --yes
+chk "a failed install inside the VM stops setup.sh" rc_is 1
+chk "and the staged files with the link are deleted from the Mac on the way out" test ! -e "$T/sim/meg-staging"
+rm -f "$T/sim/provision_fails"
+kit setup.sh --stage
+chk "--stage without a value is refused with a message" out_has "--stage needs desk-wifi or wired-ethernet"
 
 section "2f. setup.sh --stage wired-ethernet moves an existing gateway to the cable"
 kit setup.sh --yes --stage wired-ethernet
@@ -681,6 +767,20 @@ kit uninstall.sh
 chk "a wrong confirmation removes nothing" rc_is 1
 chk "and says so" out_has "Nothing was removed"
 chk "the answers are still there" test -f "$T/repo/.env"
+# Another VM in the service account: the gateway goes, everything that VM needs stays.
+: > "$T/sim/list_fails"
+kit uninstall.sh --yes
+chk "Lima cannot say whether the account is shared: exit 0, and it says so" bash -c '[[ $1 == 0 ]] && grep -qF "Lima could not say" "$2"' _ "$RC" "$T/all"
+chk "then the account is not deleted" log_lacks "sudo${L}dscl${L}.${L}-delete${L}/Users/vmhost"
+chk ".env keeps only the note that setup.sh made the account" bash -c 'grep -qx CREATED_VMHOST=1 "$1" && ! grep -q SUBSCRIPTION_URL "$1"' _ "$T/repo/.env"
+rm -f "$T/sim/list_fails"; : > "$T/sim/other_vm"
+kit uninstall.sh --yes
+chk "another VM in the account: exit 0" rc_is 0
+chk "it is named" out_has "other VMs live in the account vmhost (other)"
+chk "the gateway VM is deleted" log_has "limactl${L}--tty=false${L}delete${L}-f${L}gw"
+chk "the account, its folder and Lima's sudoers file stay" bash -c '! grep -qF -e "$2" -e "$3" "$1" && ! grep -qxF "$4" "$1"' _ "$T/stub.log" \
+  "sudo${L}dscl${L}.${L}-delete${L}/Users/vmhost" "sudo${L}rm${L}-f${L}/private/etc/sudoers.d/lima" "sudo${L}rm${L}-rf${L}/Users/vmhost"
+rm -f "$T/sim/other_vm"
 answers "remove"
 kit uninstall.sh
 chk "exit 0" rc_is 0

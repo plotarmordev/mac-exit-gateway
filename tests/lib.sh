@@ -51,6 +51,7 @@ kit() {
   env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" LANG=en_US.UTF-8 TERM=dumb \
     T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" \
     STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+    MAC_EXIT_GATEWAY_TS_APP="$T/sim/Tailscale.app" \
     /bin/bash "$T/repo/$script" "$@" < "$in" > "$T/out" 2> "$T/err"
   RC=$?
   cat "$T/out" "$T/err" > "$T/all"

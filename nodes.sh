@@ -112,13 +112,16 @@ PY
     say "Applying new subscription to Mihomo (validates config, restarts only gw-mihomo)..."
     as_root mkdir -p "$VMHOST_HOME/meg-staging"
     as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
-    gw install -d -m 700 -o "$VMHOST" /var/tmp/meg
-    lima copy "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"
+    # The staged copy holds the link: it is deleted whether or not it reached the VM.
+    applied=1
+    { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
+      && lima copy "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
     as_root rm -rf "$VMHOST_HOME/meg-staging"
-    if ! gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null; then
+    if (( applied )) && ! gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
+    if (( ! applied )); then
       ENV_SUBSCRIPTION_URL=$old_sub
       render_all
-      die "mihomo rejected the new subscription config (previous config kept)"
+      die "the new subscription was not applied: the VM did not take the file, or mihomo rejected it (previous config kept)"
     fi
     env_save
     n=$(gw gw-ctl wait 45 | tail -1) || warn "mihomo restarted, still loading nodes (check ./verify.sh in a moment)"

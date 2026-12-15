@@ -83,7 +83,8 @@ source "$T/stub-lib.sh"
 case ${1:-} in
   list)
     _q limactl "$@"
-    if [[ ${2:-} == -q ]]; then _s vm && echo gw
+    if _s list_fails; then echo "limactl: cannot list (as told)" >&2; exit 1; fi
+    if [[ ${2:-} == -q ]]; then { _s vm && echo gw; _s other_vm && echo other; true; }   # none: exit 0, as the real one
     elif _s vm_running; then printf '[{"status":"Running"}]'
     elif _s vm; then printf '[{"status":"Stopped"}]'
     else printf '[]'; fi ;;
@@ -136,6 +137,7 @@ case ${1:-} in
       "install -d" | "rm -rf") _m vm "$@" ;;
       "bash /var/tmp/meg/guest/provision.sh")
         _m vm "$@"
+        if _s provision_fails; then echo "provision: failed (as told)" >&2; exit 1; fi
         # What provision.sh refuses: a staged tree with something missing or empty.
         [[ -d $SIM/staged ]] || { echo "limactl stub: nothing was staged into the VM before provision.sh" >&2; exit 95; }
         for f in provision.sh gw-ctl gw-watch authorized_keys nftables.conf mihomo-config.yaml gw-watch.env nft-gateway.nft gw-policy.sh; do
@@ -145,12 +147,16 @@ case ${1:-} in
           && { echo "limactl stub: an unreplaced token reached the VM" >&2; exit 93; }
         sed -n 's/^define MINI_TS_IP[[:space:]]*=[[:space:]]*//p' "$SIM/staged/nftables.conf" > "$SIM/mini_in_vm"
         : > "$SIM/provisioned" ;;
-      "tailscale status")
-        if _s vm_ts_up; then printf '{"BackendState":"Running"}'; else printf '{"BackendState":"NeedsLogin"}'; fi ;;
-      "tailscale up")
+      "tailscale status")   # pretty-printed over many lines, as the real one
+        if _s vm_ts_up; then printf '{\n  "BackendState": "Running",\n  "Self": {\n    "HostName": "%s"\n  }\n}\n' "$(cat "$SIM/vm_ts_up")"
+        else printf '{\n  "BackendState": "NeedsLogin"\n}\n'; fi ;;
+      "tailscale up" | "tailscale set")
         _m vm "$@"
-        printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubgateway000000\n\n' >&2
-        : > "$SIM/vm_ts_up" ;;
+        [[ $a2 == up ]] && printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubgateway000000\n\n' >&2
+        name=lima-gw   # the name Lima gives the VM: the tailnet name, unless --hostname sets one
+        [[ $a2 == set ]] && name=$(cat "$SIM/vm_ts_up")
+        for a in "$@"; do [[ $a == --hostname=* ]] && name=${a#--hostname=}; done
+        echo "$name" > "$SIM/vm_ts_up" ;;
       "tailscale ip") [[ $a3 == -4 ]] && _s vm_ts_up && echo 100.101.102.103 ;;
       "tailscale logout") _m vm "$@"; rm -f "$SIM/vm_ts_up" ;;
       "cat /etc/nftables.conf") printf 'define MINI_TS_IP = %s\n' "$(cat "$SIM/mini_in_vm" 2>/dev/null)" ;;
@@ -198,11 +204,16 @@ case "${1:-} ${2:-}" in
       opt=false; sel=false
       _s ts_approved && opt=true
       _s host_uses_exit && sel=true
-      peer=',"Peer":{"mStubGateway":{"ID":"mStubGateway","HostName":"exit-gateway","Online":true,"TailscaleIPs":["100.101.102.103"],"ExitNode":'"$sel"',"ExitNodeOption":'"$opt"'}}'
+      peer=',"Peer":{"mStubGateway":{"ID":"mStubGateway","HostName":"'"$(cat "$SIM/vm_ts_up")"'","Online":true,"TailscaleIPs":["100.101.102.103"],"ExitNode":'"$sel"',"ExitNodeOption":'"$opt"'}}'
     fi
-    printf '{"Version":"1.100.0","BackendState":"%s","Self":{"HostName":"stub-mac"},"ExitNodeStatus":null%s}\n' "$state" "$peer" ;;
+    # pretty-printed over many lines, as the real one
+    printf '{"Version":"1.100.0","BackendState":"%s","Self":{"HostName":"stub-mac"},"ExitNodeStatus":null%s}\n' "$state" "$peer" | python3 -m json.tool ;;
   "ip -4") _q tailscale "$@"; _s host_ts_up && ! _s host_no_ip && echo 100.64.1.2 ;;
-  "up ") _m tailscale "$@"; printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubmac000000000000\n\n' >&2; : > "$SIM/host_ts_up" ;;
+  "up ")
+    _m tailscale "$@"
+    # host_ts_signed_in: this Mac was signed in before (only stopped): no link is shown.
+    _s host_ts_signed_in || printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/stubmac000000000000\n\n' >&2
+    : > "$SIM/host_ts_up" ;;
   "set ") _m tailscale "$@" ;;
   *) echo "tailscale stub: unexpected command: $*" >&2; exit 97 ;;
 esac

@@ -11,8 +11,8 @@ paths:
   sudoers: /private/etc/sudoers.d/lima
 group: vmhost
 networks:
-  # On the desk (Wi-Fi): macOS shares its connection with the VM (NAT). The VM then uses
-  # `networks: [{lima: shared}]`. Same values as Lima's built-in default.
+  # On the desk (Wi-Fi) the VM uses Apple's own NAT (`networks: [{vzNAT: true}]`) and none of
+  # this file. `shared` is Lima's built-in default; this kit's VM never uses it.
   shared:
     mode: shared
     gateway: 192.168.105.1

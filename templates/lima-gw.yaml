@@ -18,7 +18,6 @@ disk: 8589934592
 plain: true
 mounts: []
 propagateProxyEnv: false
-hostname: exit-gateway
 user:                         # the account inside the VM that limactl signs in as
   name: vmhost
 images:

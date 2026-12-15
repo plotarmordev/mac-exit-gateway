@@ -66,6 +66,8 @@ if [[ -n $gwts ]]; then
   offered=$(ts "any(p.get(\"ExitNodeOption\") for p in (d.get(\"Peer\") or {}).values() if \"$gwts\" in (p.get(\"TailscaleIPs\") or []))")
   if [[ $offered == True ]]; then pass "Tailscale approved the gateway as exit node"
   else soft "the gateway is not an exit node option yet: Tailscale admin console -> exit-gateway -> Edit route settings -> Use as exit node (and Disable key expiry)"; fi
+  gwname=$(ts "next((p.get(\"HostName\") for p in (d.get(\"Peer\") or {}).values() if \"$gwts\" in (p.get(\"TailscaleIPs\") or [])), None)")
+  if [[ -n $gwname && $gwname != "$GW_HOSTNAME" ]]; then soft "the gateway is named $gwname in your tailnet, not $GW_HOSTNAME: run ./setup.sh again to rename it"; fi
 else
   soft "the gateway has no tailnet address yet (setup.sh did not finish)"
 fi

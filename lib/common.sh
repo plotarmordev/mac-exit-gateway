@@ -21,6 +21,7 @@ YES=0
 
 # The names this kit uses. The firewall, the units and the scripts all quote them.
 VM=gw
+GW_HOSTNAME=exit-gateway    # the gateway's name in your tailnet (Lima itself names the VM lima-gw)
 VMHOST=vmhost
 VMHOST_HOME=/Users/$VMHOST
 LIMA_LABEL=io.lima-vm.daemon.gw
@@ -37,6 +38,9 @@ PREBUILT_WATCH_BIN=$REPO/bin/gw-watch-linux-arm64
 PREBUILT_WATCH_SHA=$REPO/bin/gw-watch-linux-arm64.sha256
 MAC_EXIT_GATEWAY_OVERLAY_DIR=${MAC_EXIT_GATEWAY_OVERLAY_DIR:-}
 OVERLAY_DIR=${MAC_EXIT_GATEWAY_OVERLAY_DIR:-$HOME/.config/mac-exit-gateway}
+# The Tailscale app (GUI variant): it conflicts with the system daemon this kit installs.
+MAC_EXIT_GATEWAY_TS_APP=${MAC_EXIT_GATEWAY_TS_APP:-}
+TS_APP=${MAC_EXIT_GATEWAY_TS_APP:-/Applications/Tailscale.app}
 PLACEHOLDER_TS_IP=100.x.y.z        # and 192.0.2.1 for the LAN: what host/mac-gw-canary.sh refuses
 PLACEHOLDER_LAN_IP=192.0.2.1
 
@@ -356,16 +360,18 @@ link_active() { [[ $(ifconfig "$1" 2>/dev/null | awk '$1=="status:" {print $2; e
 
 # ---- JSON -----------------------------------------------------------------------------------
 # json <expression>: evaluates a Python expression on the JSON read from stdin (`d` is the
-# document). Accepts one object or an array of them.
+# document). Accepts one document, on one line or pretty-printed over many (as the real
+# `tailscale status --json` is), or one object per line (`limactl list --json`: the first).
 json() {
   python3 -c 'import json, sys
-raw = sys.stdin.read().lstrip()
+raw = sys.stdin.read().strip()
 if not raw:
     d = None
-elif raw[0] == "[":
-    d = json.loads(raw)
 else:
-    d = json.loads(raw.split("\n", 1)[0])
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        d = json.loads(raw.split("\n", 1)[0])
 v = eval(sys.argv[1])
 print("" if v is None else v)' "$1"
 }
@@ -387,6 +393,13 @@ vmhost_file() { as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$1" "$2"; }
 
 vm_exists() { local n; while read -r n; do [[ $n == "$VM" ]] && return 0; done < <(lima_q list -q); return 1; }
 vm_running() { [[ $(lima_q list --json "$VM" | json '(d[0] if isinstance(d, list) else d)["status"]' 2>/dev/null || true) == Running ]]; }
+# vmhost_other_vms: the other Lima VMs in $VMHOST's account, one name per line. Fails when Lima
+# cannot be asked: then nobody may conclude that the account holds the gateway only.
+vmhost_other_vms() {
+  local all
+  all=$(lima_q list -q) || return 1
+  grep -vx "$VM" <<< "$all" || true
+}
 # vm_wait_ready: until a command runs inside the VM (the first boot also sets the VM up).
 vm_wait_ready() {
   local i
@@ -649,7 +662,10 @@ ts_login() {
     sleep 1; waited=$(( waited + 1 ))
   done
   if [[ -z $url ]]; then
-    wait "$pid" 2>/dev/null || true
+    # No link: either it finished without one (already signed in: that is a success), or it
+    # failed, or it still hangs after a minute (then it is stopped and counts as failed).
+    kill "$pid" 2>/dev/null || true
+    if wait "$pid" 2>/dev/null; then rm -f "$out"; return 0; fi
     cat "$out" >&2; rm -f "$out"
     return 1
   fi
