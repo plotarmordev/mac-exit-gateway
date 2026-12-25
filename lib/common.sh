@@ -633,16 +633,20 @@ install_networks_sudoers() {
   fi
 }
 # install_canary: the Mac's canary for the VM. It signs in to the VM over SSH as root, so the
-# VM's current host key goes into root's known_hosts first. Needs ENV_GW_LAN_IP.
+# VM's current host key goes into root's known_hosts first, under the gateway's name: the canary
+# looks it up there (HostKeyAlias), so the sign-in still works when the VM's LAN address changes.
+# Needs ENV_GW_LAN_IP (in the plist) and a VM that answers.
 install_canary() {
   local hostkey
   hostkey=$(gw_q cat /etc/ssh/ssh_host_ed25519_key.pub | head -1 || true)
   (( DRY )) || [[ $hostkey == ssh-ed25519\ * ]] || die "could not read the VM's SSH host key"
   as_root mkdir -p -m 700 /var/root/.ssh
   as_root touch /var/root/.ssh/known_hosts
-  as_root ssh-keygen -R "$ENV_GW_LAN_IP" -f /var/root/.ssh/known_hosts
-  printf '%s %s\n' "$ENV_GW_LAN_IP" "$hostkey" > "$RENDERED/known_hosts.add"
-  as_root tee -a /var/root/.ssh/known_hosts "$RENDERED/known_hosts.add" >/dev/null   # (only its echo is dropped)
+  as_root ssh-keygen -R "$GW_HOSTNAME" -f /var/root/.ssh/known_hosts
+  printf '%s %s\n' "$GW_HOSTNAME" "$hostkey" > "$RENDERED/known_hosts.add"
+  as_root tee -a /var/root/.ssh/known_hosts < "$RENDERED/known_hosts.add" >/dev/null   # (only its echo is dropped)
+  as_root install -d -o root -g wheel -m 755 "$LIBEXEC"
+  as_root install -o root -g wheel -m 755 "$REPO/host/mac-gw-canary.sh" "$LIBEXEC/mac-gw-canary.sh"
   install_daemon "$RENDERED/mac-gw-canary.plist" "$CANARY_LABEL"
 }
 

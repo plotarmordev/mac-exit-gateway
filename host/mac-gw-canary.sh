@@ -21,7 +21,8 @@
 #
 #   T ok (and E ok or off)     -> healthy, ladder reset
 #   T bad, L ok, V ok          -> tailscaled ingress wedged: after 3 ticks `tailscale debug rebind`
-#                                 -> restart tailscaled (15 min cooldown) -> restart the VM
+#                                 -> restart tailscaled (15 min cooldown) -> restart the VM (never
+#                                 while the gateway waits for a Tailscale sign-in: that needs you)
 #   E bad with W ok, T ok, L ok -> exit-node forwarding wedged: the same ladder
 #   T bad, L bad, V ok         -> mihomo down: gw-watch inside the VM owns it, no host action
 #   V, L and T all bad x3      -> VM dead: launchctl kickstart -k (5 min cooldown). V bad while a
@@ -33,6 +34,7 @@
 #   usage: mac-gw-canary.sh [--dry-run]
 #   env:   GW_TS_IP (the gateway's tailnet IP, required)  GW_LAN_IP (its home-LAN IP, required)
 #          GW_SSH=gwadmin@<lan-ip>  GW_LABEL=system/io.lima-vm.daemon.gw
+#          (root's known_hosts holds the gateway's host key under the name exit-gateway, not its address)
 #          CANARY_URL=http://198.19.254.254:7/canary  EXIT_URL=http://www.gstatic.com/generate_204
 #          GW_EXIT_CHECK=0|1  GW_TIMEOUT=4  SSH_DEADLINE=20  HOST_IF=en0  STREAK=3  STATE_DIR=/var/db/mac-gw-canary
 #   test seams: CURL SSH NC LAUNCHCTL NOW TS IFCONFIG
@@ -120,7 +122,7 @@ ssh_gw() {  # <cmd...>: SSH with a hard deadline on the whole call. A frozen tai
   # stop every later tick with it, i.e. the whole escalation ladder.
   local out pid watcher rc t0
   out=$(mktemp "${TMPDIR:-/tmp}/mac-gw-canary.XXXXXX") || return 1
-  "$SSH" -o BatchMode=yes -o ConnectTimeout=5 "$GW_SSH" "$@" >"$out" 2>&1 &
+  "$SSH" -o BatchMode=yes -o ConnectTimeout=5 -o HostKeyAlias=exit-gateway "$GW_SSH" "$@" >"$out" 2>&1 &
   pid=$!
   # The timer keeps no pipe of this script (a caller reading our output waits for every writer).
   ( sleep "$SSH_DEADLINE"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
@@ -312,7 +314,11 @@ case $(get stage) in
       say "action=none reason=ts-restart-cooldown"
     fi ;;
   *)
-    if (( now - $(get last_vm) >= CD_VM )); then
+    # An expired key or a signed-out gateway: a restart cannot help, it would only cut the working
+    # LAN proxy every 15 minutes. (Any user may read tailscaled's state, so no sudo and no sudoers line.)
+    if [[ $(ssh_gw tailscale status --json --peers=false || true) =~ \"BackendState\":\ *\"NeedsLogin\" ]]; then
+      say "action=none reason=gateway-needs-login (run ./setup.sh on this Mac to sign exit-gateway in again)"
+    elif (( now - $(get last_vm) >= CD_VM )); then
       act vm-restart "$LAUNCHCTL" kickstart -k "$GW_LABEL"
       step last_vm "$now"
     else

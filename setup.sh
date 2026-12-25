@@ -207,19 +207,22 @@ if [[ $(as_root_q "$TS_CLI" status --json | json 'd.get("BackendState")' 2>/dev/
     ts_login as_root "$TS_CLI" up || die "Tailscale sign-in did not finish on this Mac. Run setup.sh again to retry."
   fi
 fi
-if ! is_tailnet_ip "${ENV_MINI_TS_IP:-}"; then
-  for (( i = 0; i < 30; i++ )); do
-    ENV_MINI_TS_IP=$(as_root_q "$TS_CLI" ip -4 | head -1 || true)
-    is_tailnet_ip "$ENV_MINI_TS_IP" && break
-    (( DRY )) && break
-    sleep 2
-  done
-  if is_tailnet_ip "$ENV_MINI_TS_IP"; then ok "This Mac's Tailscale address: $ENV_MINI_TS_IP"
-  else
-    (( DRY )) || die "This Mac's Tailscale address could not be read (tailscale ip -4). Run setup.sh again."
-    ENV_MINI_TS_IP=100.64.0.99
-    note "Dry run: this Mac's Tailscale address is not known yet, so the preview uses the placeholder 100.64.0.99. The real install captures it."
-  fi
+# Read on every run: after a new sign-in, or on a new Mac with the old .env, the kept address is
+# wrong and the VM's firewall would refuse this Mac. Only a dry run falls back on the kept one.
+for (( i = 0; i < 30; i++ )); do
+  mini_ts_ip=$(as_root_q "$TS_CLI" ip -4 | head -1 || true)
+  is_tailnet_ip "$mini_ts_ip" && break
+  (( DRY )) && break
+  sleep 2
+done
+if is_tailnet_ip "$mini_ts_ip"; then
+  ENV_MINI_TS_IP=$mini_ts_ip
+  ok "This Mac's Tailscale address: $ENV_MINI_TS_IP"
+elif (( ! DRY )); then
+  die "This Mac's Tailscale address could not be read (tailscale ip -4). Run setup.sh again."
+elif ! is_tailnet_ip "${ENV_MINI_TS_IP:-}"; then
+  ENV_MINI_TS_IP=100.64.0.99
+  note "Dry run: this Mac's Tailscale address is not known yet, so the preview uses the placeholder 100.64.0.99. The real install captures it."
 fi
 (( DRY )) || env_save
 
@@ -394,11 +397,12 @@ as_root install -o root -g wheel -m 644 "$RENDERED/lima-gw.plist" "$DAEMONS/io.l
 as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true
 as_root launchctl bootstrap system "$DAEMONS/io.lima-vm.daemon.gw.plist"
 as_root install -d -o root -g wheel -m 755 "$LIBEXEC"
-as_root install -o root -g wheel -m 755 "$REPO/host/mac-gw-canary.sh" "$LIBEXEC/mac-gw-canary.sh"
 as_root install -o root -g wheel -m 755 "$REPO/host/link-watch.sh" "$LIBEXEC/link-watch.sh"
 install_daemon "$RENDERED/link-watch.plist" "$LINKWATCH_LABEL"
 as_root install -o root -g wheel -m 644 "$REPO/host/gateway.newsyslog.conf" "$NEWLOG"
 if is_ipv4 "${ENV_GW_LAN_IP:-}"; then
+  # The boot daemon has only just started the VM, and the canary needs the VM's SSH key.
+  (( DRY )) || vm_wait_ready || die "The VM does not come back under its boot daemon.  limactl start $VM  shows why; run setup.sh again afterwards."
   install_canary
 else
   note "On Wi-Fi the VM has no home-LAN address, so the Mac's canary is not started yet. It starts with the move to Ethernet (./switch-to-ethernet.sh)."

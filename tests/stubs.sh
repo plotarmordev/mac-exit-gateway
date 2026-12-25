@@ -45,13 +45,17 @@ name=sudo user=
 while (( $# )); do
   case $1 in
     -n) name="sudo -n"; shift ;;
-    -v) _q "sudo -v"; exit 0 ;;
+    -v) _q "sudo -v"; [[ $name == "sudo -n" ]] || rm -f "$SIM/no_ticket"; ! _s no_ticket; exit ;;
     -H | -A | -E | -e | -i | -k | -K | -q | -s | -S) shift ;;
     -u | -g | -p | -C | -D | -r | -R | -T | -U) [[ $1 == -u ]] && user=$2; shift 2 ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
+if _s no_ticket; then   # no password given in this Terminal yet: -n fails, everything else asks for it
+  if [[ $name == "sudo -n" ]]; then _q "$name" "$@"; echo "sudo: a password is required" >&2; exit 1; fi
+  rm -f "$SIM/no_ticket"
+fi
 cmdline=("$@") skip=0
 base=${1##*/}
 if [[ $base == env ]]; then
@@ -131,6 +135,8 @@ case ${1:-} in
     [[ ${1:-} == gw ]] && shift
     [[ ${1:-} == sudo ]] && shift
     if ! _s vm_running; then echo "limactl: instance gw is not running" >&2; exit 1; fi
+    n=$(cat "$SIM/vm_booting" 2>/dev/null || echo 0)   # just started by launchd: the first calls fail, as the real ones
+    if (( n )); then echo $(( n - 1 )) > "$SIM/vm_booting"; echo "limactl: instance gw is stopped" >&2; exit 1; fi
     cmd=${1:-} a2=${2:-} a3=${3:-}
     case "$cmd $a2" in
       "true ") ;;
@@ -208,7 +214,7 @@ case "${1:-} ${2:-}" in
     fi
     # pretty-printed over many lines, as the real one
     printf '{"Version":"1.100.0","BackendState":"%s","Self":{"HostName":"stub-mac"},"ExitNodeStatus":null%s}\n' "$state" "$peer" | python3 -m json.tool ;;
-  "ip -4") _q tailscale "$@"; _s host_ts_up && ! _s host_no_ip && echo 100.64.1.2 ;;
+  "ip -4") _q tailscale "$@"; _s host_ts_up && ! _s host_no_ip && { cat "$SIM/host_ip" 2>/dev/null || echo 100.64.1.2; } ;;
   "up ")
     _m tailscale "$@"
     # host_ts_signed_in: this Mac was signed in before (only stopped): no link is shown.
@@ -371,7 +377,7 @@ case ${1:-} in
     last=${@: -1}
     name=${last##*/}; name=${name%.plist}   # the label is the file name without .plist
     : > "$SIM/loaded/$name"
-    if [[ $last == */io.lima-vm.daemon.gw.plist ]]; then : > "$SIM/vm_running"; fi ;;   # launchd starts the VM
+    if [[ $last == */io.lima-vm.daemon.gw.plist ]]; then : > "$SIM/vm_running"; echo 3 > "$SIM/vm_booting"; fi ;;   # launchd starts the VM
   bootout)
     _m launchctl "$@"
     rm -f "$SIM/loaded/${2##*/}"
@@ -500,12 +506,15 @@ EOF
   cat > "$sudobin/ssh-keygen" <<'EOF'
 #!/bin/bash
 # A new key for root: ssh-keygen ... -f /var/root/.ssh/id_ed25519
+# ssh-keygen -R <name> -f /var/root/.ssh/known_hosts: that name leaves the sandbox's copy of the file.
+if [[ ${1:-} == -R && -f $SIM/known_hosts ]]; then sed -i '' "/^$2 /d" "$SIM/known_hosts"; fi
 for a in "$@"; do [[ $a == /var/root/.ssh/id_ed25519 && ${prev:-} == -f ]] && : > "$SIM/root_key"; prev=$a; done
 exit 0
 EOF
   cat > "$sudobin/tee" <<'EOF'
 #!/bin/bash
-exit 0
+# tee -a /var/root/.ssh/known_hosts: its input goes to the sandbox's copy of that file.
+cat >> "$SIM/known_hosts"
 EOF
   cat > "$sudobin/install" <<'EOF'
 #!/bin/bash

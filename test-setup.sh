@@ -585,8 +585,17 @@ chk "and the staged files with the link are deleted from the Mac on the way out"
 rm -f "$T/sim/provision_fails"
 kit setup.sh --stage
 chk "--stage without a value is refused with a message" out_has "--stage needs desk-wifi or wired-ethernet"
+# This Mac signed in to the tailnet anew, or a new Mac got the old .env: it has another address.
+echo 100.101.5.6 > "$T/sim/host_ip"
+kit setup.sh --yes
+chk "this Mac's new Tailscale address replaces the one kept in .env" env_has "MINI_TS_IP=100.101.5.6"
+chk "and the VM's firewall gets it" file_has "100.101.5.6" "$T/sim/mini_in_vm"
+kit setup.sh --dry-run
+chk "a dry run that cannot ask Tailscale keeps the address from .env" file_has "define MINI_TS_IP  = 100.101.5.6" "$(r guest/nftables.conf)"
+rm -f "$T/sim/host_ip"
 
 section "2f. setup.sh --stage wired-ethernet moves an existing gateway to the cable"
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 kit setup.sh --yes --stage wired-ethernet
 chk "exit 0" rc_is 0
 chk "Lima's sudoers file was installed for bridged mode" file_has "%vmhost" "$T/sim/sudoers"
@@ -597,8 +606,10 @@ chk "the old file is kept" file_has "- vzNAT: true" "$T/sim/lima.yaml.before-swi
 chk ".env has the gateway's LAN address" env_has "GW_LAN_IP=192.168.1.50"
 chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
 chk "the canary was started with both addresses" file_has "<string>100.101.102.103</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
-chk "the VM's host key went into root's list for SSH" log_has "sudo${L}tee${L}-a${L}/var/root/.ssh/known_hosts"
+chk "the VM's host key went into root's list for SSH, under the gateway's name" count_in "exit-gateway ssh-ed25519 AAAASTUBHOSTKEY" "$T/sim/known_hosts" 1
 chk "the canary daemon was loaded" log_has "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+chk "and setup went on to the power settings (the Mac starts again after a power cut)" log_order "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist" "pmset${L}-a"
+LOG_FROM=0
 
 section "2g. verify.sh"
 before=$(mut_size)
@@ -676,6 +687,7 @@ kit nodes.sh auto
 chk "nodes.sh auto switches to Auto-Fastest" rc_is 0
 chk "and prints Auto-Fastest" out_has "The exit node is now: Auto-Fastest"
 kit nodes.sh status
+chk "in a new Terminal (sudo has no password yet) nodes.sh finds the running VM" rc_is 0
 chk "nodes.sh status prints AI and country groups" out_has "AI-Claude"
 kit nodes.sh dashboard --dry-run
 chk "nodes.sh dashboard --dry-run exits 0" rc_is 0
@@ -700,6 +712,7 @@ chk "the gateway was set up on Wi-Fi first" rc_is 0
 before=$(wc -c < "$T/stub-mut.log" | tr -d ' ')
 kit switch-to-ethernet.sh --yes --dry-run
 chk "dry run: exit 0" rc_is 0
+chk "in a new Terminal (sudo has no password yet) the VM is found" out_lacks "does not exist yet"
 chk "dry run: prints the plan" out_has "Dry run: nothing outside this folder is changed"
 chk "dry run: the plan shows the network change" out_has "limactl --tty=false stop gw"
 chk "dry run: the plan shows the canary" out_has "launchctl bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
@@ -738,12 +751,15 @@ chk "the gateway's LAN address was found" env_has "GW_LAN_IP=192.168.1.50"
 chk "the VM's file now has the bridged network with the fixed MAC" file_has "52:55:55:03:0a:11" "$T/sim/lima.yaml"
 chk "the old file is kept" file_has "- vzNAT: true" "$T/sim/lima.yaml.before-switch"
 chk "the canary was started with both addresses" file_has "<string>192.168.1.50</string>" "$T/sim/plists/com.mac-exit-gateway.canary.plist"
+chk "the canary's script came with it, before its daemon" log_order "/repo/host/mac-gw-canary.sh${L}/usr/local/libexec/mac-exit-gateway/mac-gw-canary.sh" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
+chk "the VM's host key went into root's list for SSH, under the gateway's name" count_in "exit-gateway ssh-ed25519 AAAASTUBHOSTKEY" "$T/sim/known_hosts" 1
 chk "answering n to the Wi-Fi question leaves the Wi-Fi on" log_lacks "setairportpower"
 chk "daemon unloaded, old file kept, file changed, VM started, then under its daemon again, then the canary" log_order "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw" "lima.yaml.before-switch" "lima.yaml.new" "limactl${L}--tty=false${L}start${L}gw" "limactl${L}--tty=false${L}stop${L}gw" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
 LOG_FROM=0
 kit switch-to-ethernet.sh --yes
 chk "a second run is fine" rc_is 0
 chk "nothing to change then" out_has "the VM's network is set (wired-ethernet)"
+chk "the host key is still there once" count_in "exit-gateway ssh-ed25519 AAAASTUBHOSTKEY" "$T/sim/known_hosts" 1
 chk "the Wi-Fi is switched off when asked for" log_has "networksetup${L}-setairportpower${L}en1${L}off"
 : > "$T/sim/en0_down"
 kit switch-to-ethernet.sh --yes --dry-run

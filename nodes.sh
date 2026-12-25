@@ -45,6 +45,8 @@ if (( DRY )); then
   exit 0
 fi
 
+# Without the password sudo cannot ask Lima as $VMHOST: in a new Terminal the VM would look stopped.
+sudo -v || die "This needs your Mac password."
 if ! vm_running; then die "The gateway VM ($VM) is not running. Run ./setup.sh first."; fi
 
 if (( REFRESH )); then

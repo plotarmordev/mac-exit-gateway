@@ -2,7 +2,7 @@
 # switch-to-ethernet.sh moves the gateway from Wi-Fi (the desk) to the wired Ethernet port.
 # Run it once the Mac mini is in its final place and the cable is plugged in.
 #   ./switch-to-ethernet.sh              does it (asks before the Wi-Fi is switched off)
-#   ./switch-to-ethernet.sh --dry-run    prints every command, changes nothing
+#   ./switch-to-ethernet.sh --dry-run    prints every command, changes nothing (needs the Mac password to read the VM)
 #   ./switch-to-ethernet.sh --yes        no questions (the Wi-Fi is switched off)
 #   ./switch-to-ethernet.sh --keep-wifi  leaves the Wi-Fi on
 # The gateway is offline for about a minute. Safe to run again at any time.
@@ -24,6 +24,11 @@ done
 title "Move the gateway to wired Ethernet"
 env_load
 [[ -n ${ENV_SUBSCRIPTION_URL} ]] || die "setup.sh has not run on this Mac yet (no .env). Run ./setup.sh first."
+# The password comes first, for a dry run too: without it sudo cannot ask Lima as $VMHOST, and in a
+# new Terminal the gateway VM would look as if it did not exist.
+sudo -v || die "This step needs your Mac password."
+sudo_keepalive_start
+trap sudo_keepalive_stop EXIT
 vm_exists || die "The gateway VM ($VM) does not exist yet. Run ./setup.sh first."
 
 # The wired port of this Mac.
@@ -38,12 +43,6 @@ if (( DRY )); then
   note "Dry run: nothing outside this folder is changed. Every command is printed instead."
 else
   confirm "Move the gateway to Ethernet now? It is offline for about a minute." || die "Nothing was changed."
-fi
-
-if (( ! DRY )); then
-  sudo -v || die "This step needs your Mac password."
-  sudo_keepalive_start
-  trap sudo_keepalive_stop EXIT
 fi
 
 # 1. Lima's bridged-networking helper (socket_vmnet) while .env still holds the old stage.

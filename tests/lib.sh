@@ -42,12 +42,14 @@ installed() {
 answers() { printf '%s\n' "$@" > "$T/stdin"; }   # what the friend types, one line per answer
 
 # kit <script> <args...>: runs one of the kit's scripts in the sandbox, with the Terminal's
-# own bash (3.2). Its output is in $T/all, the calls it made in $T/stub.log.
+# own bash (3.2). Its output is in $T/all, the calls it made in $T/stub.log. Every run is a new
+# Terminal: `sudo -n` fails until the script has asked for the password.
 kit() {
   local script=$1
   shift
   local in=/dev/null
   [[ -r $T/stdin ]] && in=$T/stdin
+  : > "$T/sim/no_ticket"
   env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" LANG=en_US.UTF-8 TERM=dumb \
     T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" \
     STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \

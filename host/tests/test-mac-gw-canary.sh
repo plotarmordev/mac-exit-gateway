@@ -29,7 +29,7 @@ esac
 [ "\$(cat $TMP/\$p 2>/dev/null)" = ok ] && printf 204 || printf 000
 EOF
 printf '#!/bin/sh\n[ "$(cat %s/V)" = ok ]\n' "$TMP" > "$TMP/bin/nc"
-printf '#!/bin/sh\necho "ssh $*" >> %s/calls\n[ "$(cat %s/ssh_rc 2>/dev/null || echo 0)" = 0 ]\n' "$TMP" "$TMP" > "$TMP/bin/ssh"
+printf '#!/bin/sh\necho "ssh $*" >> %s/calls\ncat %s/ssh_out 2>/dev/null\n[ "$(cat %s/ssh_rc 2>/dev/null || echo 0)" = 0 ]\n' "$TMP" "$TMP" "$TMP" > "$TMP/bin/ssh"
 printf '#!/bin/sh\necho "launchctl $*" >> %s/calls\n' "$TMP" > "$TMP/bin/launchctl"
 printf '#!/bin/sh\necho "limactl $*" >> %s/calls\nexit 1\n' "$TMP" > "$TMP/bin/limactl"
 cat > "$TMP/bin/ts" <<EOF
@@ -121,7 +121,7 @@ o=$(tick 4020)
 check "3rd bad tick: stall snapshot of the host side" "$o" "stall snapshot: host tailscale status"
 check "3rd bad tick: stall snapshot of the gateway" "$o" "stall snapshot: gateway services"
 check "3rd bad tick: rebind" "$o" "action=ts-rebind ok=true"
-check "rebind over LAN ssh" "$(calls)" "ssh -o BatchMode=yes -o ConnectTimeout=5 gwadmin@192.168.9.9 sudo -n tailscale debug rebind"
+check "rebind over LAN ssh, the host key looked up by name" "$(calls)" "ssh -o BatchMode=yes -o ConnectTimeout=5 -o HostKeyAlias=exit-gateway gwadmin@192.168.9.9 sudo -n tailscale debug rebind"
 [[ $(stage) == 1 ]] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL stage after rebind: $(stage)"; }
 o=$(tick 4030; tick 4040; tick 4050); check "then restart tailscaled" "$o" "action=ts-restart ok=true"
 [[ $(stage) == 2 ]] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL stage after ts-restart: $(stage)"; }
@@ -147,6 +147,17 @@ o=$(tick 9000; tick 9010; tick 9020); check "VM restart cooldown honoured" "$o" 
 check_not "VM restart cooldown: no kickstart" "$o" "action=vm-restart"
 [[ $(stage) == 0 ]] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL stage after VM cooldown: $(stage)"; }
 o=$(tick 9300; tick 9310; tick 9320; tick 9330; tick 9340; tick 9350; tick 9360; tick 9370; tick 9380); check "and again later once allowed" "$o" "action=vm-restart ok=true"
+
+# 6b. the gateway is signed out of Tailscale (an expired key), the LAN proxy works: the VM is left alone
+reset; set_planes bad ok ok; mkdir -p "$TMP/state"; echo 2 > "$TMP/state/stage"
+printf '{\n  "BackendState": "NeedsLogin",\n' > "$TMP/ssh_out"
+o=$(tick 9500; tick 9510; tick 9520)
+check "gateway signed out: says what is needed" "$o" "reason=gateway-needs-login"
+check_not "gateway signed out: the VM is not restarted" "$(calls)" "kickstart"
+echo 2 > "$TMP/state/stage"; printf '{\n  "BackendState": "Running",\n' > "$TMP/ssh_out"
+o=$(tick 9530; tick 9540; tick 9550)
+check "gateway signed in, still wedged: the VM is restarted" "$o" "action=vm-restart ok=true"
+rm -f "$TMP/ssh_out"
 
 # 7. mihomo / upstream down (T bad, L bad, VM up): never acts, and the ladder starts over
 reset; set_planes bad ok ok
