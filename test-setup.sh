@@ -259,7 +259,7 @@ chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/gu
 chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stall)" bash -c '! grep -Eq "^[[:space:]]*stack:[[:space:]]*(system|mixed)([[:space:]#]|$)" "$1/templates/mihomo-config.yaml"' _ "$KIT_SRC"
 chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
 chk "gw-mihomo.service re-attaches TUN routes on every restart" grep -qx 'ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route' "$KIT_SRC/guest/gw-mihomo.service"
-chk "verify.sh never pipes a command into grep -q (under pipefail an early hit fails the check)" bash -c '! grep -nE "\|[[:space:]]*grep -[A-Za-z]*q" "$1/verify.sh" | grep -qvE "^[0-9]+:[[:space:]]*#"' _ "$KIT_SRC"
+chk "no shipped script pipes a command into grep -q (under pipefail an early hit fails the check)" bash -c 'cd "$1" && ! grep -nE "\|[[:space:]]*grep -[A-Za-z]*q" setup.sh switch-to-ethernet.sh verify.sh nodes.sh uninstall.sh lib/common.sh guest/provision.sh host/*.sh | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#" | grep .' _ "$KIT_SRC"
 chk "every constant the scripts use is defined (they run with set -u: a missing one stops an install)" defined_constants
 chk "no personal path, mail address, key or token in the kit; every long hex string is a known checksum, every address a sample" privacy_scan
 chk "nothing of this Mac is in the kit (its user, name, addresses, tailnet, git author)" identity_scan

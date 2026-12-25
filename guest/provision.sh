@@ -66,7 +66,7 @@ if (( ${#missing[@]} )); then
     apt-daily-upgrade.timer unattended-upgrades.service ModemManager.service udisks2.service \
     multipathd.service multipathd.socket >/dev/null 2>&1 || true
 fi
-if ! /usr/local/bin/mihomo -v 2>/dev/null | grep -q "$MIHOMO_VER"; then
+if ! grep -q "$MIHOMO_VER" <<< "$(/usr/local/bin/mihomo -v 2>/dev/null)"; then
   echo "[1/4] mihomo $MIHOMO_VER"
   gz=$(mktemp /tmp/mihomo.XXXXXX.gz)
   fetch "$MIHOMO_URL" "$gz" "$MIHOMO_SHA256"
@@ -95,11 +95,11 @@ netplan apply
 # cloud-init gave eth0 a default route too on the first boot: it has to go now.
 networkctl reconfigure eth0 >/dev/null 2>&1 || true
 i=0
-until ip -4 route show default | grep -q 'dev lima0'; do
+until grep -q 'dev lima0' <<< "$(ip -4 route show default)"; do
   i=$(( i + 1 )); [ "$i" -le 30 ] || die "lima0 got no default route: is the cable or Wi-Fi connected?"
   sleep 2
 done
-if ip -4 route show default | grep -vq 'dev lima0'; then die "a second default route is left: $(ip -4 route show default | tr '\n' ' ')"; fi
+if grep -vq 'dev lima0' <<< "$(ip -4 route show default)"; then die "a second default route is left: $(ip -4 route show default | tr '\n' ' ')"; fi
 
 # ---- 3. the gateway ------------------------------------------------------------------------
 echo "[3/4] firewall, policy routes, mihomo, gw-watch, tailscaled"
@@ -143,13 +143,14 @@ systemctl restart gw-policy.service tailscaled.service gw-mihomo.service gw-watc
 # ---- 4. self-check -------------------------------------------------------------------------
 echo "[4/4] self-check"
 failed=0
+# Output is taken whole, then searched (never `cmd | grep -q`: an early hit kills cmd, and pipefail fails the check).
 check() { if eval "$2" >/dev/null 2>&1; then echo "  ok    $1"; else echo "  FAIL  $1"; failed=1; fi; }
-check "the firewall is loaded" "nft list table inet gateway | grep -q 'chain output'"
+check "the firewall is loaded" "grep -q 'chain output' <<< \"\$(nft list table inet gateway)\""
 check "IP forwarding is on" "[[ \$(cat /proc/sys/net/ipv4/ip_forward) == 1 ]]"
-check "the fail-closed policy rules exist" "ip -4 rule show | grep -q '^5219:' && ip -4 rule show | grep -q '^5220:' && ip -6 rule show | grep -q '^5220:'"
+check "the fail-closed policy rules exist" "grep -q '^5219:' <<< \"\$(ip -4 rule show)\" && grep -q '^5220:' <<< \"\$(ip -4 rule show)\" && grep -q '^5220:' <<< \"\$(ip -6 rule show)\""
 for u in nftables gw-policy gw-mihomo gw-watch tailscaled; do check "$u is active" "systemctl is-active --quiet $u"; done
 check "mihomo's controller refuses a call without the secret" "[[ \$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:9090/version) == 401 ]]"
-check "only lima0 has a default route" "ip -4 route show default | grep -q 'dev lima0' && ! ip -4 route show default | grep -vq 'dev lima0'"
+check "only lima0 has a default route" "grep -q 'dev lima0' <<< \"\$(ip -4 route show default)\" && ! grep -vq 'dev lima0' <<< \"\$(ip -4 route show default)\""
 rm -rf "$SRC"
 rmdir /var/tmp/meg 2>/dev/null || true
 (( failed == 0 )) || die "the gateway is up but not healthy: look with  journalctl -u gw-policy -u gw-mihomo -u tailscaled -u nftables"

@@ -162,7 +162,11 @@ if [[ $link != active ]]; then
   exit 0
 fi
 host_ts=down
-$TS status --json 2>/dev/null | grep -q '"BackendState": *"Running"' && host_ts=up
+# The answer is taken whole, then searched. Piped into `grep -q`, grep quits at the first hit, a
+# tailscale still writing a big tailnet dies of SIGPIPE, and pipefail turns Running into "down":
+# T was never judged and a wedged tunnel never healed.
+ts_json=$($TS status --json 2>/dev/null) || ts_json=
+[[ $ts_json =~ \"BackendState\":\ *\"Running\" ]] && host_ts=up
 
 # --- probes (run concurrently so worst-case tick stays <= GW_TIMEOUT instead of ~14s)
 PTMP=$(mktemp -d "${TMPDIR:-/tmp}/mac-gw-canary-probes.XXXXXX")
@@ -189,7 +193,7 @@ v=$(cat "$PTMP/v" 2>/dev/null || echo bad)
 # If DHCP shifted the VM's LAN IP (user skipped router DHCP reservation), try matching GW_VM_MAC in ARP.
 if [[ $l == bad && $v == bad && -n $GW_VM_MAC ]] && command -v arp >/dev/null 2>&1; then
   mac_norm=$(printf '%s' "$GW_VM_MAC" | tr 'A-F' 'a-f' | sed -E 's/(^|:)0([0-9a-f])/\1\2/g')
-  alt_ip=$(arp -an 2>/dev/null | awk -v m="$mac_norm" 'tolower($4)==m { gsub(/[()]/,"",$2); print $2; exit }')
+  alt_ip=$(arp -an 2>/dev/null | awk -v m="$mac_norm" 'tolower($4)==m && !ip { gsub(/[()]/,"",$2); ip=$2 } END { print ip }')
   if [[ -n $alt_ip && $alt_ip != "$GW_LAN_IP" ]] && valid4 "$alt_ip"; then
     if http_ok "$alt_ip" "$CANARY_URL"; then
       say "lan-ip-shifted old=$GW_LAN_IP new=$alt_ip (matched mac=$GW_VM_MAC); probing new LAN IP"

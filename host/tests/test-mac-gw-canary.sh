@@ -2,9 +2,10 @@
 # Unit tests for mac-gw-canary.sh: fake curl / nc / ssh / launchctl / tailscale / ifconfig (and a
 # limactl trap), a fake clock, a temp state dir. Nothing real is probed or restarted.
 #   usage: host/tests/test-mac-gw-canary.sh   -> "mac-gw-canary tests: N passed, M failed"
+#          CANARY=<file> tests another copy (an older one, to see a regression test fail)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-C=$HERE/../mac-gw-canary.sh
+C=${CANARY:-$HERE/../mac-gw-canary.sh}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 pass=0 fail=0
@@ -22,6 +23,7 @@ case "\$proxy \$url" in
   "http://100.64.9.9:7890 "*) p=T ;;
   "http://192.168.9.9:7890 "*gstatic*) p=W ;;
   "http://192.168.9.9:7890 "*) p=L ;;
+  "http://192.168.9.10:7890 "*) p=MOVED ;;
   " "*) p=E ;;
 esac
 [ "\$(cat $TMP/\$p 2>/dev/null)" = ok ] && printf 204 || printf 000
@@ -30,7 +32,17 @@ printf '#!/bin/sh\n[ "$(cat %s/V)" = ok ]\n' "$TMP" > "$TMP/bin/nc"
 printf '#!/bin/sh\necho "ssh $*" >> %s/calls\n[ "$(cat %s/ssh_rc 2>/dev/null || echo 0)" = 0 ]\n' "$TMP" "$TMP" > "$TMP/bin/ssh"
 printf '#!/bin/sh\necho "launchctl $*" >> %s/calls\n' "$TMP" > "$TMP/bin/launchctl"
 printf '#!/bin/sh\necho "limactl $*" >> %s/calls\nexit 1\n' "$TMP" > "$TMP/bin/limactl"
-printf '#!/bin/sh\necho "tailscale $*" >> %s/calls\n[ "$(cat %s/TS)" = Running ] && echo "{\\"BackendState\\": \\"Running\\", \\"Self\\": {}}" || echo "{\\"BackendState\\": \\"Stopped\\"}"\n' "$TMP" "$TMP" > "$TMP/bin/ts"
+cat > "$TMP/bin/ts" <<EOF
+#!/bin/sh
+echo "tailscale \$*" >> $TMP/calls
+case \$(cat $TMP/TS) in
+  Running) echo '{"BackendState": "Running", "Self": {}}' ;;
+  Running-big)  # a big tailnet: the state comes first, then more than a pipe holds
+    echo '{"BackendState": "Running", "Self": {},'
+    exec awk 'BEGIN { for (i = 0; i < 6000; i++) printf "\"peer%d\": \"online, relay, 9 routes\",\n", i; print "}" }' ;;
+  *) echo '{"BackendState": "Stopped"}' ;;
+esac
+EOF
 printf '#!/bin/sh\necho "en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500"\n[ "$(cat %s/LINK)" = up ] && printf "\\tstatus: active\\n" || printf "\\tstatus: inactive\\n"\n' "$TMP" > "$TMP/bin/ifconfig"
 chmod +x "$TMP/bin/"*
 
@@ -89,6 +101,17 @@ o=$(tick 3000; tick 3010; tick 3020; tick 3030)
 check "host tailscaled down: T not judged" "$o" "T=na"
 check_not "host tailscaled down: no action" "$o" "action=ts-"
 check_not "host tailscaled down: no VM restart" "$o" "action=vm-restart"
+
+# 4b. a big tailnet: Running is on the first line, 200 KB follow. The old `status | grep -q` read
+#     that as "host tailscaled down" (SIGPIPE + pipefail): T was never judged, a wedge never healed.
+reset; host up Running-big; set_planes ok ok ok
+if bash -o pipefail -c '"$1" status --json 2>/dev/null | grep -q Running' _ "$TMP/bin/ts"; then
+  fail=$((fail + 1)); echo "FAIL the stand-in no longer triggers the pipe race, so 4b proves nothing"
+else pass=$((pass + 1)); fi
+check "big tailnet: healthy, T judged" "$(tick 3100)" "T=ok L=ok V=ok E=na healthy"
+set_planes bad ok ok
+o=$(tick 3110; tick 3120; tick 3130)
+check "big tailnet: a wedge is still healed" "$o" "action=ts-rebind ok=true"
 
 # 5. tailscaled wedge (T bad, L ok): 3 ticks -> snapshot + rebind, 3 -> restart, 3 -> VM restart
 reset; set_planes bad ok ok
@@ -154,6 +177,20 @@ check "ssh down and tailnet wedged: skips ssh deadlock and escalates to vm-resta
 check "ssh down and tailnet wedged: restarts VM" "$o" "action=vm-restart ok=true"
 check_not "ssh down and tailnet wedged: never hangs on ts-rebind" "$o" "action=ts-rebind"
 rm -f "$TMP/ssh_rc"
+
+# 8c. DHCP moved the VM: its MAC is found in the ARP table, and a long table (the match first, more
+#     than a pipe holds after it) does not end the tick (SIGPIPE + pipefail + set -e)
+cat > "$TMP/bin/arp" <<'EOF'
+#!/bin/sh
+echo '? (192.168.9.10) at 52:55:55:0:0:1 on en0 ifscope [ethernet]'
+exec awk 'BEGIN { for (i = 0; i < 4000; i++) print "? (192.168.9.255) at ff:ff:ff:ff:ff:ff on en0 ifscope [ethernet]" }'
+EOF
+chmod +x "$TMP/bin/arp"; echo ok > "$TMP/MOVED"
+reset; set_planes ok bad bad
+o=$(for n in 7700 7710 7720; do tick "$n" GW_VM_MAC=52:55:55:00:00:01; done)
+check "DHCP moved the VM: found by its MAC in a long ARP table" "$o" "lan-ip-shifted old=192.168.9.9 new=192.168.9.10"
+check_not "DHCP moved the VM: not restarted" "$o" "action=vm-restart"
+rm -f "$TMP/bin/arp"
 
 # 9. a failing ssh command aborts the escalation and does not advance the stage
 reset; set_planes bad ok ok; echo 255 > "$TMP/ssh_rc"

@@ -418,7 +418,7 @@ if sub_n=$(gw gw-ctl wait 90); then ok "Your subscription is loaded ($sub_n node
 "$REPO/verify.sh" || true
 
 # Headless / under-sofa FileVault check
-if ! fdesetup status 2>/dev/null | grep -q "FileVault is Off"; then
+if ! grep -q "FileVault is Off" <<< "$(fdesetup status 2>/dev/null)"; then
   warn "ACTION NEEDED for unattended power-cut recovery: FileVault is currently ON."
   say "   Turn it off in: System Settings -> Privacy & Security -> FileVault -> Turn Off."
   say "   (With FileVault ON, the Mac waits at the password screen after a power cut.)"
