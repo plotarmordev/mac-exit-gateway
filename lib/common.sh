@@ -616,6 +616,11 @@ install_daemon() {
   as_root launchctl bootout "system/$2" 2>/dev/null || true
   as_root launchctl bootstrap system "$DAEMONS/$2.plist"
 }
+# Bootout alone leaves the daemon set to come back on the next boot.
+remove_daemon() {
+  as_root launchctl bootout "system/$1" 2>/dev/null || true
+  as_root rm -f "$DAEMONS/$1.plist"
+}
 # install_networks_sudoers: Lima's network list (both stages) in $VMHOST's Lima folder, and
 # the sudoers file that lets $VMHOST start Lima's network helper. Lima checks they match.
 install_networks_sudoers() {

@@ -54,16 +54,16 @@ if [[ -n $SHARED ]]; then
 fi
 
 say "-- the system services"
-for label in "$CANARY_LABEL" "$LINKWATCH_LABEL" "$LIMA_LABEL"; do
-  as_root launchctl bootout "system/$label" 2>/dev/null || true
-  as_root rm -f "$DAEMONS/$label.plist"
-done
+remove_daemon "$CANARY_LABEL"
+remove_daemon "$LINKWATCH_LABEL"
+# Sign out after stopping the canary but before unloading Lima, which stops the VM.
+if vm_running; then gw tailscale logout >/dev/null 2>&1 || true; fi
+remove_daemon "$LIMA_LABEL"
 as_root rm -rf "$LIBEXEC" "$NEWLOG"
 as_root rm -rf /var/log/mac-gw-canary.log /var/log/link-watch.log /var/log/link-watch.err \
   /var/db/mac-gw-canary /var/db/link-watch
 
 say "-- the VM (with the subscription link and all settings inside it)"
-if vm_running; then gw tailscale logout >/dev/null 2>&1 || true; fi   # the gateway leaves your tailnet
 if vm_exists; then
   lima stop "$VM" >/dev/null 2>&1 || true
   lima delete -f "$VM"

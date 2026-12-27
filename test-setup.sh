@@ -766,12 +766,27 @@ kit switch-to-ethernet.sh --yes --dry-run
 chk "no cable: refuses" rc_is 1
 chk "and says why" out_has "no link"
 rm -f "$T/sim/en0_down"
+
+# Going back to the desk takes the VM off the home LAN, even if the cable is still in.
+kit setup.sh --yes --stage desk-wifi
+chk "back on Wi-Fi: no stale LAN address" env_lacks "GW_LAN_IP="
+chk "back on Wi-Fi: the wired canary is unloaded" test ! -e "$T/sim/loaded/com.mac-exit-gateway.canary"
+chk "back on Wi-Fi: the canary will not return on reboot" test ! -e "$T/sim/plists/com.mac-exit-gateway.canary.plist"
+chk "back on Wi-Fi: verify uses the tailnet for the proxy" out_has "the gateway's proxy answers over the tailnet path"
+
 sandbox nosetup
 kit switch-to-ethernet.sh --yes --dry-run
 chk "without setup.sh first: refuses" rc_is 1
 chk "and says why" out_has "Run ./setup.sh first"
 
 section "2j. uninstall.sh"
+T=$WORK/live
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+kit uninstall.sh --yes
+chk "the running gateway signs out of Tailscale before Lima stops it" log_order \
+  "vm${L}tailscale${L}logout" "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw" "limactl${L}--tty=false${L}delete${L}-f${L}gw"
+LOG_FROM=0
+
 T=$WORK/switch
 rm -f "$T/stdin"
 before=$(wc -c < "$T/stub-mut.log" | tr -d ' ')

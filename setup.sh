@@ -328,6 +328,16 @@ else
 fi
 if (( ! DRY )); then vm_wait_ready || die "The VM does not answer.  limactl start $VM  shows why; run setup.sh again afterwards."; fi
 
+# Only retire the wired canary once the network change has succeeded: a rollback still needs it.
+if [[ $ENV_STAGE == desk-wifi ]]; then
+  remove_daemon "$CANARY_LABEL"
+  if [[ -n $ENV_GW_LAN_IP ]]; then
+    ENV_GW_LAN_IP=
+    env_save
+    note "If Wi-Fi is off, reconnect it before unplugging Ethernet."
+  fi
+fi
+
 # 6e. the gateway software inside the VM. The staged folder goes through a private folder
 # of $VMHOST (only root and $VMHOST can read it) and is deleted from the VM when done.
 say "-- the gateway software inside the VM (firewall, mihomo, watchdog, Tailscale)"

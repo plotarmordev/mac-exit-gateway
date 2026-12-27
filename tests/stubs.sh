@@ -550,7 +550,12 @@ esac
 EOF
   cat > "$sudobin/rm" <<'EOF'
 #!/bin/bash
-for a in "$@"; do [[ $a == /Users/vmhost/meg-staging || $a == /Users/vmhost/meg-staging/guest ]] && rm -rf "$SIM/meg-staging"; done
+for a in "$@"; do
+  case $a in
+    /Users/vmhost/meg-staging | /Users/vmhost/meg-staging/guest) rm -rf "$SIM/meg-staging" ;;
+    /Library/LaunchDaemons/*.plist) rm -f "$SIM/plists/${a##*/}" ;;
+  esac
+done
 exit 0
 EOF
   cat > "$sudobin/dscl" <<'EOF'
