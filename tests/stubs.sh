@@ -164,7 +164,14 @@ case ${1:-} in
         for a in "$@"; do [[ $a == --hostname=* ]] && name=${a#--hostname=}; done
         echo "$name" > "$SIM/vm_ts_up" ;;
       "tailscale ip") [[ $a3 == -4 ]] && _s vm_ts_up && echo 100.101.102.103 ;;
-      "tailscale logout") _m vm "$@"; rm -f "$SIM/vm_ts_up" ;;
+      "tailscale logout")
+        _m vm "$@"
+        if _s logout_hangs; then
+          : > "$SIM/logout_started"
+          /bin/sleep 30   # longer than the host deadline, bounded even on a broken uninstall
+          : > "$SIM/logout_returned"
+        fi
+        rm -f "$SIM/vm_ts_up" ;;
       "cat /etc/nftables.conf") printf 'define MINI_TS_IP = %s\n' "$(cat "$SIM/mini_in_vm" 2>/dev/null)" ;;
       "cat /etc/ssh/ssh_host_ed25519_key.pub")
         echo "ssh-ed25519 AAAASTUBHOSTKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY root@exit-gateway" ;;
@@ -474,6 +481,12 @@ EOF
   done
 
   # ---- the canned answers behind sudo.
+  cat > "$sudobin/python3" <<'EOF'
+#!/bin/bash
+# Run the real logout timer without privileges, only against the stand-in for Lima.
+[[ $1 == -I && $2 == - && $3 == "$BIN/limactl" ]] || exit 97
+exec python3 "$@"
+EOF
   cat > "$sudobin/cat" <<'EOF'
 #!/bin/bash
 # /var/root/.ssh/id_ed25519.pub, the installed sudoers file and Lima's network list.

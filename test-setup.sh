@@ -780,6 +780,14 @@ chk "without setup.sh first: refuses" rc_is 1
 chk "and says why" out_has "Run ./setup.sh first"
 
 section "2j. uninstall.sh"
+sandbox hung-logout
+installed
+touch "$T/sim"/{vmhost_user,vm,vm_running,vm_ts_up,logout_hangs}
+echo CREATED_VMHOST=1 > "$T/repo/.env"
+kit uninstall.sh --yes
+chk "a hung logout is cut short and both VM and account are removed" test "$RC" = 0 \
+  -a -f "$T/sim/logout_started" -a ! -e "$T/sim/logout_returned" -a ! -e "$T/sim/vm" -a ! -e "$T/sim/vmhost_user"
+
 T=$WORK/live
 LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 kit uninstall.sh --yes

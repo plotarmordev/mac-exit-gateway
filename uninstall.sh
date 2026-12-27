@@ -56,8 +56,21 @@ fi
 say "-- the system services"
 remove_daemon "$CANARY_LABEL"
 remove_daemon "$LINKWATCH_LABEL"
-# Sign out after stopping the canary but before unloading Lima, which stops the VM.
-if vm_running; then gw tailscale logout >/dev/null 2>&1 || true; fi
+# Sign out before unloading Lima. Run the timer on the Mac as vmhost so it can stop
+# both limactl and its SSH child even when the guest no longer answers.
+if vm_running; then
+  as_vmhost /usr/bin/python3 -I - "$LIMACTL" --tty=false shell --workdir / "$VM" sudo tailscale logout \
+    >/dev/null 2>&1 <<'PY' || warn "Could not sign the gateway out of Tailscale. Continuing removal."
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=20))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(timeout=1)
+    sys.exit(124)
+PY
+fi
 remove_daemon "$LIMA_LABEL"
 as_root rm -rf "$LIBEXEC" "$NEWLOG"
 as_root rm -rf /var/log/mac-gw-canary.log /var/log/link-watch.log /var/log/link-watch.err \
