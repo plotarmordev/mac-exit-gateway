@@ -884,6 +884,148 @@ kit switch-to-ethernet.sh --yes --dry-run
 chk "without setup.sh first: refuses" rc_is 1
 chk "and says why" out_has "Run ./setup.sh first"
 
+section "2i-bis. P1.1 & P1.2 regressions: canary streak/boot-grace, wired route/subnet, and direct-trace leak guard"
+# 1. P1.2 in mac-gw-canary.sh: broken->good->broken streak reset + 90s boot grace + host route/address guard
+CANARY_WORK=$(mktemp -d "$WORK/canary-reg.XXXXXX")
+mkdir -p "$CANARY_WORK/bin" "$CANARY_WORK/state"
+cat > "$CANARY_WORK/bin/curl" <<EOF
+#!/bin/sh
+[ "\$(cat "$CANARY_WORK/PROBE" 2>/dev/null)" = ok ] && printf 204 || printf 000
+EOF
+cat > "$CANARY_WORK/bin/nc" <<EOF
+#!/bin/sh
+[ "\$(cat "$CANARY_WORK/PROBE" 2>/dev/null)" = ok ]
+EOF
+cat > "$CANARY_WORK/bin/ts" <<'EOF'
+#!/bin/sh
+echo '{"BackendState": "Running", "Self": {}}'
+EOF
+cat > "$CANARY_WORK/bin/ifconfig" <<EOF
+#!/bin/sh
+echo "en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500"
+printf "\tstatus: active\n"
+hip=\$(cat "$CANARY_WORK/HOST_IP" 2>/dev/null)
+[ -n "\$hip" ] && printf "\tinet %s netmask 0xffffff00\n" "\$hip"
+EOF
+cat > "$CANARY_WORK/bin/route" <<EOF
+#!/bin/sh
+rif=\$(cat "$CANARY_WORK/ROUTE_IF" 2>/dev/null)
+[ -n "\$rif" ] && { printf "   interface: %s\n" "\$rif"; exit 0; }
+exit 1
+EOF
+cat > "$CANARY_WORK/bin/sysctl" <<EOF
+#!/bin/sh
+printf "{ sec = %s, usec = 0 }\n" "\$(cat "$CANARY_WORK/BOOT_SEC" 2>/dev/null || echo 0)"
+EOF
+cat > "$CANARY_WORK/bin/launchctl" <<EOF
+#!/bin/sh
+echo "launchctl \$*" >> "$CANARY_WORK/calls"
+EOF
+cat > "$CANARY_WORK/bin/ssh" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$CANARY_WORK/bin/"*
+canary_tick() {
+  env PATH="$CANARY_WORK/bin:$PATH" GW_TS_IP=100.64.9.9 GW_LAN_IP=192.168.9.9 \
+    STATE_DIR="$CANARY_WORK/state" NOW="$1" TS="$CANARY_WORK/bin/ts" \
+    IFCONFIG="$CANARY_WORK/bin/ifconfig" ROUTE="$CANARY_WORK/bin/route" \
+    SYSCTL="$CANARY_WORK/bin/sysctl" CURL="$CANARY_WORK/bin/curl" NC="$CANARY_WORK/bin/nc" \
+    SSH="$CANARY_WORK/bin/ssh" LAUNCHCTL="$CANARY_WORK/bin/launchctl" \
+    /bin/bash "$KIT_SRC/host/mac-gw-canary.sh"
+}
+echo 0 > "$CANARY_WORK/BOOT_SEC"; echo 192.168.9.5 > "$CANARY_WORK/HOST_IP"; echo en0 > "$CANARY_WORK/ROUTE_IF"
+# 1a. broken -> good -> broken resets streak even when `last` already equals healthy status
+echo ok > "$CANARY_WORK/PROBE"
+canary_tick 1000 >/dev/null
+echo 2 > "$CANARY_WORK/state/vstreak"; echo 2 > "$CANARY_WORK/state/tsstreak"; echo 2 > "$CANARY_WORK/state/stage"
+canary_tick 1010 >/dev/null
+chk "healthy interval resets vstreak/tsstreak/stage to 0 even when last status did not change" \
+  bash -c '[[ $(cat "$1/vstreak") == 0 && $(cat "$1/tsstreak") == 0 && $(cat "$1/stage") == 0 ]]' _ "$CANARY_WORK/state"
+echo bad > "$CANARY_WORK/PROBE"
+canary_tick 1020 >/dev/null; canary_tick 1030 >/dev/null
+echo ok > "$CANARY_WORK/PROBE"
+canary_tick 1040 >/dev/null
+echo bad > "$CANARY_WORK/PROBE"
+c_out=$(canary_tick 1050; canary_tick 1060)
+chk "broken->good->broken (2 bad, 1 good, 2 bad) never triggers premature VM restart" test ! -s "$CANARY_WORK/calls"
+c_out=$(canary_tick 1070)
+chk "3rd consecutive bad tick after recovery triggers VM restart" grep -qF "action=vm-restart ok=true" <<< "$c_out"
+# 1b. 90s cold-boot grace window & host route/address gate
+rm -rf "$CANARY_WORK/state" "$CANARY_WORK/calls"; mkdir -p "$CANARY_WORK/state"
+echo 5000 > "$CANARY_WORK/BOOT_SEC"; echo bad > "$CANARY_WORK/PROBE"
+c_out=$(canary_tick 5010; canary_tick 5030; canary_tick 5050; canary_tick 5089)
+chk "first 90s of host uptime skips VM restart with reason=boot-grace" grep -qF "reason=boot-grace" <<< "$c_out"
+chk "zero launchctl kickstarts during 90s boot grace window" test ! -s "$CANARY_WORK/calls"
+chk "boot grace does not pre-accumulate vstreak" test "$(cat "$CANARY_WORK/state/vstreak")" = 0
+: > "$CANARY_WORK/HOST_IP"
+c_out=$(canary_tick 5200; canary_tick 5210; canary_tick 5220)
+chk "missing host IPv4 address refuses to count VM failure (host-net-not-ready)" grep -qF "host-net-not-ready" <<< "$c_out"
+echo 192.168.9.5 > "$CANARY_WORK/HOST_IP"; echo en1 > "$CANARY_WORK/ROUTE_IF"
+c_out=$(canary_tick 5300; canary_tick 5310; canary_tick 5320)
+chk "default route on en1 instead of wired en0 refuses to count VM failure" grep -qF "host-net-not-ready" <<< "$c_out"
+chk "still zero VM restarts while host route/address not ready" test ! -s "$CANARY_WORK/calls"
+
+# 2. P1.1 in switch-to-ethernet.sh & verify.sh: wired default-route/subnet validation, post-daemon failure propagation, and empty-direct-trace guard
+sandbox p1-wired
+installed
+health_json healthy "$T/sim/health.json"
+answers "$URL" "" ""
+kit setup.sh --yes
+chk "baseline Wi-Fi setup succeeded" rc_is 0
+# 2a. Empty direct baseline trace in verify.sh MUST fail (never silently pass zero IP leak!)
+: > "$T/sim/curl_trace_direct_empty"
+kit verify.sh
+chk "empty direct baseline trace fails verify.sh" rc_is 1
+chk "empty direct baseline trace reports missing baseline" out_has "direct baseline trace was empty or incomplete"
+chk "empty direct baseline trace does NOT declare zero IP leak confirmed" out_lacks "zero IP leak confirmed"
+rm -f "$T/sim/curl_trace_direct_empty"
+: > "$T/sim/curl_trace_direct_partial"
+kit verify.sh
+chk "incomplete direct baseline trace (empty ip=) fails verify.sh" rc_is 1
+rm -f "$T/sim/curl_trace_direct_partial"
+: > "$T/sim/curl_trace_leak"
+kit verify.sh
+chk "matching gateway and direct IP fails verify.sh as IP leak" rc_is 1
+chk "IP leak failure message printed" out_has "IP leak detected"
+rm -f "$T/sim/curl_trace_leak"
+# 2b. switch-to-ethernet.sh rejects non-wired default route and out-of-subnet host/guest IPs
+echo en1 > "$T/sim/default_if"
+before=$(mut_size)
+kit switch-to-ethernet.sh --yes
+chk "switch-to-ethernet refuses when active default route is on en1 instead of en0" rc_is 1
+chk "names wrong active default route" out_has "active default route is on en1, not en0"
+chk "wrong default route made zero mutating calls" same_mut "$before"
+rm -f "$T/sim/default_if"
+echo 169.254.78.2 > "$T/sim/en0_ip"
+kit switch-to-ethernet.sh --yes
+chk "switch-to-ethernet refuses link-local 169.254.x.x on en0" rc_is 1
+chk "names expected home network on wrong host IP" out_has "not on your expected home network (192.168.1.0/24)"
+echo 192.168.9.5 > "$T/sim/en0_ip"
+kit switch-to-ethernet.sh --yes
+chk "switch-to-ethernet refuses host en0 IP outside HOME_LAN" rc_is 1
+rm -f "$T/sim/en0_ip"
+echo 192.168.9.5 > "$T/sim/vm_lan_ip"
+kit switch-to-ethernet.sh --yes
+chk "switch-to-ethernet refuses bridged VM IP outside HOME_LAN and rolls back" rc_is 1
+chk "names guest IP outside expected home network" out_has "outside expected home network 192.168.1.0/24"
+chk "restored Wi-Fi vzNAT network after out-of-subnet guest lease" file_has "- vzNAT: true" "$T/sim/lima.yaml"
+chk "kept STAGE=desk-wifi after out-of-subnet guest lease" env_has "STAGE=desk-wifi"
+chk "did not turn off Wi-Fi after out-of-subnet guest lease" test ! -e "$T/sim/wifi_off"
+rm -f "$T/sim/vm_lan_ip"
+# 2c. Post-daemon-restart verify.sh failure propagates non-zero exit, keeps Wi-Fi ON, and records recoverable SWITCH_STATE
+: > "$T/sim/curl_trace_direct_empty"
+kit switch-to-ethernet.sh --yes
+chk "post-daemon-restart verify failure exits non-zero from switch-to-ethernet.sh" rc_is 1
+chk "records recoverable SWITCH_STATE=verify-failed in .env" env_has "SWITCH_STATE=verify-failed"
+chk "keeps Wi-Fi ON even with --yes when post-switch verification fails" test ! -e "$T/sim/wifi_off"
+chk "prints recovery guidance on post-switch verification failure" out_has "Wi-Fi was kept ON and SWITCH_STATE=verify-failed was recorded"
+rm -f "$T/sim/curl_trace_direct_empty"
+kit switch-to-ethernet.sh --yes
+chk "re-running switch-to-ethernet after fixing verification succeeds cleanly" rc_is 0
+chk "clears SWITCH_STATE from .env on clean verification" env_lacks "SWITCH_STATE="
+chk "switches Wi-Fi off only after verification passes" test -f "$T/sim/wifi_off"
+
 section "2j. uninstall.sh"
 sandbox hung-logout
 installed

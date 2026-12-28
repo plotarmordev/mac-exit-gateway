@@ -217,8 +217,11 @@ case ${1:-} in
       "gw-ctl status") sed "s/MINI/$(cat "$SIM/mini_in_vm" 2>/dev/null)/" "$SIM/health.json" ;;   # MINI: the address the VM's firewall holds
       "gw-ctl set-mini-ts-ip") _m vm "$@"; echo "$a3" > "$SIM/mini_in_vm"; echo set ;;
       "ip -4")
-        grep -q bridged "$SIM/lima.yaml" 2>/dev/null && ! _s no_lan_ip \
-          && printf '2: lima0    inet 192.168.1.50/24 brd 192.168.1.255 scope global dynamic noprefixroute lima0\n' ;;
+        if grep -q bridged "$SIM/lima.yaml" 2>/dev/null && ! _s no_lan_ip; then
+          vm_ip=192.168.1.50
+          [[ -f $SIM/vm_lan_ip ]] && vm_ip=$(cat "$SIM/vm_lan_ip")
+          [[ -n $vm_ip ]] && printf '2: lima0    inet %s/24 brd 192.168.1.255 scope global dynamic noprefixroute lima0\n' "$vm_ip"
+        fi ;;
       *) echo "limactl stub: unexpected command inside the VM: $*" >&2; exit 97 ;;
     esac ;;
   *) echo "limactl stub: unexpected command: $*" >&2; exit 97 ;;
@@ -371,8 +374,12 @@ fi
 case $url in
   *cdn-cgi/trace*)
     if [[ -n $proxy ]]; then
+      if _s curl_trace_gw_empty; then exit 7; fi
+      if _s curl_trace_leak; then printf 'ip=198.51.100.5\nloc=CN\n'; exit 0; fi
       printf 'ip=203.0.113.10\nloc=US\n'
     else
+      if _s curl_trace_direct_empty; then exit 7; fi
+      if _s curl_trace_direct_partial; then printf 'ip=\n'; exit 0; fi
       printf 'ip=198.51.100.5\nloc=CN\n'
     fi
     exit 0 ;;
@@ -447,6 +454,10 @@ _q ifconfig "$@"
 case ${1:-} in
   en0)
     if _s en0_down; then printf 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: inactive\n'
+    elif [[ -f $SIM/en0_ip ]]; then
+      hip=$(cat "$SIM/en0_ip")
+      printf 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: active\n'
+      [[ -n $hip ]] && printf '\tinet %s netmask 0xffffff00 broadcast 192.168.1.255\n' "$hip"
     else printf 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n\tstatus: active\n\tinet 192.168.1.37 netmask 0xffffff00 broadcast 192.168.1.255\n'; fi ;;
   en1)
     if _s wifi_off; then echo 'en1: flags=8963<UP,BROADCAST,SMART,RUNNING,PROMISC,SIMPLEX> mtu 1500'
@@ -458,13 +469,20 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q route "$@"
-if _s vpn_default; then echo '   interface: utun4'; else echo '   interface: en0'; fi
+if [[ -f $SIM/default_if ]]; then
+  dif=$(cat "$SIM/default_if")
+  [[ -n $dif ]] && echo "   interface: $dif" || exit 1
+elif _s vpn_default; then echo '   interface: utun4'
+else echo '   interface: en0'; fi
 EOF
   cat > "$bin/netstat" <<'EOF'
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q netstat "$@"
-if _s vpn_default; then echo 'default            10.8.0.1            UGScg             utun4'
+if [[ -f $SIM/default_if ]]; then
+  dif=$(cat "$SIM/default_if")
+  [[ -n $dif ]] && echo "default            192.168.1.1          UGScg               $dif"
+elif _s vpn_default; then echo 'default            10.8.0.1            UGScg             utun4'
 else echo 'default            192.168.1.1          UGScg               en0'; fi
 EOF
   cat > "$bin/pmset" <<'EOF'
