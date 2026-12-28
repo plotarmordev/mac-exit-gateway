@@ -80,8 +80,13 @@ say "-- the VM (with the subscription link and all settings inside it)"
 if vm_exists; then
   lima stop "$VM" >/dev/null 2>&1 || true
   lima delete -f "$VM"
-elif as_vmhost_q test -d "$VMHOST_HOME/.lima/$VM" && ! vm_has_config; then
-  as_root rm -rf "$VMHOST_HOME/.lima/$VM"
+elif (( ! DRY )) && id "$VMHOST" >/dev/null 2>&1; then
+  case $(vm_dir_state || true) in
+    partial) as_root rm -rf "$VMHOST_HOME/.lima/$VM" ;;
+    has-disks) warn "Found $VMHOST_HOME/.lima/$VM without lima.yaml, but VM disk images remain; leaving it untouched." ;;
+    complete) warn "VM folder $VMHOST_HOME/.lima/$VM still has lima.yaml (Lima could not list it); leaving it untouched." ;;
+    error) warn "Could not inspect $VMHOST_HOME/.lima/$VM; leaving it untouched." ;;
+  esac
 fi
 as_root env LIMA_HOME="$VMHOST_HOME/.lima" "$BREW_PREFIX/bin/limactl" autostart disable "$VM" 2>/dev/null || true
 as_root rm -f "$DAEMONS/$LIMA_LABEL.plist"

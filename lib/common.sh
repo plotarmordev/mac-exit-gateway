@@ -405,6 +405,14 @@ gw_q() { lima_q shell --workdir / "$VM" sudo "$@"; }
 vmhost_file() { as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$1" "$2"; }
 
 vm_has_config() { as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/lima.yaml"; }
+vm_dir_state() {
+  as_vmhost_q true || { echo error; return 1; }
+  as_vmhost_q test -d "$VMHOST_HOME/.lima/$VM" || { as_vmhost_q true || { echo error; return 1; }; echo absent; return 0; }
+  as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/lima.yaml" && { echo complete; return 0; }
+  if as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/basedisk" || as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/diffdisk"; then echo has-disks; return 0; fi
+  as_vmhost_q true || { echo error; return 1; }
+  echo partial
+}
 vm_exists() {
   local n
   while read -r n; do
@@ -465,8 +473,10 @@ yaml_with_block() {
 # vm_ensure_networks <block>: the VM's Lima file gets exactly this `networks:` block. The VM
 # stops while the file changes and starts again. Should it not come back, the old file is
 # restored, the VM runs under its boot daemon as before, and 1 is returned.
+VM_NET_SWITCHED=0
 vm_ensure_networks() {
   local want=$1 cur
+  VM_NET_SWITCHED=0
   cur=$(lima_net_block | sed 1d || true)   # without the header line, like `want`
   [[ -n $cur ]] || die "cannot read the VM's lima.yaml"
   if [[ $cur == "$want" ]]; then ok "the VM's network is set ($ENV_STAGE)"; return 0; fi
@@ -474,15 +484,23 @@ vm_ensure_networks() {
   as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true   # no respawn meanwhile
   wait_daemon_unloaded "$LIMA_LABEL"
   if vm_running; then lima stop "$VM" || lima stop -f "$VM" || true; fi
-  as_vmhost cp "$VMHOST_HOME/.lima/$VM/lima.yaml" "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch"
-  printf '%s\n' "$want" > "$RENDERED/networks.block"
-  as_vmhost_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | yaml_with_block - "$RENDERED/networks.block" > "$RENDERED/lima.yaml.new"
-  grep -q '^networks:' "$RENDERED/lima.yaml.new" || die "the new lima.yaml has no networks block"
-  vmhost_file "$RENDERED/lima.yaml.new" "$VMHOST_HOME/.lima/$VM/lima.yaml"
+  as_vmhost cp "$VMHOST_HOME/.lima/$VM/lima.yaml" "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch" \
+    || { warn "Could not back up the VM's lima.yaml; restarting the VM unchanged."; vm_under_daemon || true; return 1; }
+  printf '%s\n' "$want" > "$RENDERED/networks.block" || { vm_under_daemon || true; return 1; }
+  if ! as_vmhost_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" > "$RENDERED/lima.yaml.orig" || [[ ! -s $RENDERED/lima.yaml.orig ]] \
+     || ! yaml_with_block "$RENDERED/lima.yaml.orig" "$RENDERED/networks.block" > "$RENDERED/lima.yaml.new" \
+     || ! grep -q '^networks:' "$RENDERED/lima.yaml.new"; then
+    warn "Could not read or update the VM's lima.yaml; restarting the VM unchanged."
+    vm_under_daemon || true; return 1
+  fi
+  vmhost_file "$RENDERED/lima.yaml.new" "$VMHOST_HOME/.lima/$VM/lima.yaml" \
+    || { warn "Could not install the updated lima.yaml; restoring the previous network file."; vm_restore_network || true; return 1; }
   (( DRY )) && return 0
+  VM_NET_SWITCHED=1
   if lima start "$VM" && vm_wait_ready; then return 0; fi
   warn "The VM did not come back with the new network. Its old network file is restored."
   vm_restore_network || true
+  VM_NET_SWITCHED=0
   return 1
 }
 # vm_restore_network: the VM's Lima file from before the last change goes back, and the VM

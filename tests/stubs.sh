@@ -73,7 +73,10 @@ fi
 reads=
 case $base in cat | test | grep | true | '' ) reads=1 ;; esac
 line="sudo${name#sudo}${user:+ -u $user}"
-if [[ $user == vmhost ]]; then for a in "$@"; do _vmhost_readable "$a" || exit 1; done; fi
+if [[ $user == vmhost ]]; then
+  if _s vmhost_probe_fails; then _q "$line" "${cmdline[@]}"; exit 1; fi
+  for a in "$@"; do _vmhost_readable "$a" || exit 1; done
+fi
 if [[ -x $SUDOBIN/$base ]]; then
   if [[ -n $reads ]]; then _q "$line" "${cmdline[@]}"; else _m "$line" "${cmdline[@]}"; fi
   exec "$SUDOBIN/$base" "${cmdline[@]:$(( skip + 1 ))}"
@@ -147,7 +150,10 @@ case ${1:-} in
     cmd=${1:-} a2=${2:-} a3=${3:-}
     case "$cmd $a2" in
       "true ") ;;
-      "install -d" | "rm -rf" | "systemctl stop" | "systemctl start") _m vm "$@" ;;
+      "install -d" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
+      "systemctl start")
+        _m vm "$@"
+        if _s gw_watch_start_fails && [[ $a3 == gw-watch.service ]]; then exit 1; fi ;;
       "tar --no-same-owner")
         _m vm "$@"
         rm -rf "$SIM/staged" "$SIM/tar-in"
@@ -520,7 +526,12 @@ case ${1:-} in
   /var/root/.ssh/id_ed25519.pub) [[ -e $SIM/root_key ]] && echo 'ssh-ed25519 AAAASTUBPUBKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY mac-exit-gateway-canary' ;;
   /private/etc/sudoers.d/lima) [[ -e $SIM/sudoers ]] && cat "$SIM/sudoers" ;;
   /Users/vmhost/.lima/_config/networks.yaml) [[ -e $SIM/networks.yaml ]] && cat "$SIM/networks.yaml" ;;
-  /Users/vmhost/.lima/gw/lima.yaml) [[ -e $SIM/lima.yaml ]] && cat "$SIM/lima.yaml" ;;
+  /Users/vmhost/.lima/gw/lima.yaml)
+    if [[ -e $SIM/cat_lima_fail_second ]]; then
+      if [[ -e $SIM/cat_lima_seen ]]; then exit 1; fi
+      : > "$SIM/cat_lima_seen"
+    fi
+    [[ -e $SIM/lima.yaml ]] && cat "$SIM/lima.yaml" ;;
 esac
 exit 0
 EOF
@@ -585,8 +596,10 @@ EOF
 case " ${1:-} ${2:-} " in
   " -f /Library/LaunchDaemons/com.tailscale.tailscaled.plist ") [[ -e $SIM/loaded/com.tailscale.tailscaled ]] ;;
   " -f /var/root/.ssh/id_ed25519 ") [[ -e $SIM/root_key ]] ;;
-  " -f /Users/vmhost/.lima/gw/lima.yaml ") [[ -f $SIM/lima.yaml || ( -e $SIM/vm && ! -e $SIM/partial_vm ) ]] ;;
-  " -d /Users/vmhost/.lima/gw ") [[ -e $SIM/vm || -e $SIM/partial_vm ]] ;;
+  " -f /Users/vmhost/.lima/gw/lima.yaml ") [[ -f $SIM/lima.yaml || ( -e $SIM/vm && ! -e $SIM/partial_vm && ! -e $SIM/partial_vm_disks ) ]] ;;
+  " -f /Users/vmhost/.lima/gw/basedisk ") [[ -e $SIM/partial_vm_disks ]] ;;
+  " -f /Users/vmhost/.lima/gw/diffdisk ") false ;;
+  " -d /Users/vmhost/.lima/gw ") [[ -e $SIM/vm || -e $SIM/partial_vm || -e $SIM/partial_vm_disks ]] ;;
   *) echo "test stub: unexpected question: $*" >&2; exit 97 ;;
 esac
 EOF

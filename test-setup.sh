@@ -774,6 +774,21 @@ chk "partial broken VM dir printed friendly cleanup notice" out_has "Found an in
 chk "partial broken VM dir was removed before limactl create" log_order "sudo${L}rm${L}-rf${L}/Users/vmhost/.lima/gw" "limactl${L}--tty=false${L}create${L}--name${L}gw"
 chk "recovered VM is running and provisioned" test -f "$T/sim/vm" -a -f "$T/sim/vm_running" -a -f "$T/sim/provisioned" -a ! -e "$T/sim/partial_vm"
 
+# 4. Partial dir with intact VM disks (basedisk), failed probe, and failed gw-watch restart
+sandbox partial-disks; installed; health_json healthy "$T/sim/health.json"; : > "$T/sim/partial_vm_disks"
+answers "$URL" "" ""; kit setup.sh --yes
+chk "partial VM dir with intact disk images refuses deletion" rc_is 1
+chk "explains intact disk images are preserved" out_has "intact VM disk images"
+chk "never ran rm -rf on VM dir with intact disks" log_lacks "sudo${L}rm${L}-rf${L}/Users/vmhost/.lima/gw"
+rm -f "$T/sim/partial_vm_disks"; : > "$T/sim/vmhost_probe_fails"; rm -f "$T/sim/no_ticket"
+probe_state=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; vm_dir_state' _ "$T/repo" || true)
+chk "failed vmhost probe reports error, never partial" test "$probe_state" = error
+rm -f "$T/sim/vmhost_probe_fails"; : > "$T/sim/gw_watch_start_fails"
+kit setup.sh --yes
+chk "failed gw-watch restart after ts_login stops setup cleanly" rc_is 1
+chk "prints clear gw-watch restart failure message" out_has "Failed to restart gw-watch.service"
+
 section "2i. switch-to-ethernet.sh, on a gateway that was set up on Wi-Fi"
 sandbox switch
 installed
@@ -791,6 +806,15 @@ chk "dry run: the plan shows the canary" out_has "launchctl bootstrap system /Li
 chk "dry run: the plan shows the Wi-Fi question" out_has "networksetup -setairportpower"
 chk "dry run: changes nothing" test "$(wc -c < "$T/stub-mut.log" | tr -d ' ')" = "$before"
 chk "dry run: .env is not changed" env_has "STAGE=desk-wifi"
+# A failed lima.yaml read during vm_ensure_networks preserves lima.yaml and restarts the boot daemon.
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/cat_lima_fail_second"
+kit switch-to-ethernet.sh --yes
+chk "failed lima.yaml read aborts switch-to-ethernet cleanly" rc_is 1
+chk "original lima.yaml was NOT overwritten with networks-only content" file_has "- vzNAT: true" "$T/sim/lima.yaml"
+chk "boot daemon was restored after failed lima.yaml read" log_has "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
+rm -f "$T/sim/cat_lima_fail_second" "$T/sim/cat_lima_seen"
+LOG_FROM=0
 # The VM does not come back with the new network: the old file goes back, the VM under its daemon.
 LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 : > "$T/sim/start_fails"
@@ -833,6 +857,15 @@ chk "a second run is fine" rc_is 0
 chk "nothing to change then" out_has "the VM's network is set (wired-ethernet)"
 chk "the host key is still there once" count_in "exit-gateway ssh-ed25519 AAAASTUBHOSTKEY" "$T/sim/known_hosts" 1
 chk "the Wi-Fi is switched off when asked for" log_has "networksetup${L}-setairportpower${L}en1${L}off"
+# Wired rerun where vm_ensure_networks made no change must NOT restore stale Wi-Fi .before-switch backup!
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/no_lan_ip"
+kit switch-to-ethernet.sh --yes
+chk "wired rerun with missing LAN IP exits 1" rc_is 1
+chk "wired rerun preserves bridged lima.yaml (does not revert to stale Wi-Fi backup)" file_has "- lima: bridged" "$T/sim/lima.yaml"
+chk "wired rerun did not copy lima.yaml.before-switch back" bash -c '! tail -n +"$(( $1 + 1 ))" "$2/stub.log" | grep -qF "lima.yaml.before-switch"' _ "$LOG_FROM" "$T"
+rm -f "$T/sim/no_lan_ip"
+LOG_FROM=0
 : > "$T/sim/en0_down"
 kit switch-to-ethernet.sh --yes --dry-run
 chk "no cable: refuses" rc_is 1

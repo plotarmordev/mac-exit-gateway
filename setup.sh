@@ -29,8 +29,9 @@ done
 [[ -z $STAGE_OPT || $STAGE_OPT == desk-wifi || $STAGE_OPT == wired-ethernet ]] || die "--stage needs desk-wifi or wired-ethernet"
 # The staged gateway files hold the subscription link. Should the install stop while they sit
 # in $VMHOST's folder, they are deleted on the way out.
-STAGED=0
+STAGED=0 GW_WATCH_PAUSED=0
 cleanup() {
+  if (( GW_WATCH_PAUSED )); then gw_q systemctl start gw-watch.service >/dev/null 2>&1 || true; GW_WATCH_PAUSED=0; fi
   if (( STAGED )); then sudo -n rm -rf "$VMHOST_HOME/meg-staging" 2>/dev/null || true; fi
   sudo_keepalive_stop
 }
@@ -182,7 +183,7 @@ if (( ! DRY )); then
   say "macOS will now ask for your Mac password once (needed to install background services)."
   sudo -n true 2>/dev/null || sudo -v || die "The install needs your Mac password."
   sudo_keepalive_start
-  trap cleanup EXIT
+  trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 fi
 
 # ---- 3. Tailscale on this Mac ----------------------------------------------------------------
@@ -322,9 +323,13 @@ if vm_exists; then
     lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
   fi
 else
-  if (( ! DRY )) && as_vmhost_q test -d "$VMHOST_HOME/.lima/$VM" && ! vm_has_config; then
-    warn "Found an incomplete VM folder from an interrupted earlier run (no lima.yaml). Cleaning it up and starting fresh..."
-    as_root rm -rf "$VMHOST_HOME/.lima/$VM"
+  if (( ! DRY )); then
+    case $(vm_dir_state || true) in
+      partial) warn "Found an incomplete VM folder from an interrupted earlier run (no lima.yaml). Cleaning it up and starting fresh..."; as_root rm -rf "$VMHOST_HOME/.lima/$VM" ;;
+      has-disks) die "Found $VMHOST_HOME/.lima/$VM without lima.yaml, but intact VM disk images (basedisk/diffdisk) exist. Preserving it for safety; inspect or remove it manually before running setup.sh again." ;;
+      complete) die "Found $VMHOST_HOME/.lima/$VM with lima.yaml, but Lima did not list the VM. Check Lima and run setup.sh again." ;;
+      error) die "Could not inspect $VMHOST_HOME/.lima/$VM as $VMHOST. Run setup.sh again." ;;
+    esac
   fi
   lima create --name "$VM" "$VMHOST_HOME/exit-gateway.yaml" || die "The VM could not be made (Lima's message is above). Run setup.sh again."
   say "Starting the VM. The first time it also downloads the system image (about 940 MB)."
@@ -373,12 +378,12 @@ if [[ $(json 'd.get("BackendState")' <<< "$gw_ts" 2>/dev/null || true) != Runnin
   else
     say "Sign-in 2 of 2 ($GW_HOSTNAME VM): connects the virtual gateway your phone and laptop will use."
     # Pause gw-watch during interactive Tailscale login so it does not restart tailscaled while NeedsLogin.
-    gw systemctl stop gw-watch.service 2>/dev/null || true
+    if gw systemctl stop gw-watch.service 2>/dev/null; then GW_WATCH_PAUSED=1; fi
     if ! ts_login gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME"; then
-      gw systemctl start gw-watch.service 2>/dev/null || true
+      if (( GW_WATCH_PAUSED )); then gw systemctl start gw-watch.service || warn "Could not restart gw-watch.service inside the VM."; GW_WATCH_PAUSED=0; fi
       die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
     fi
-    gw systemctl start gw-watch.service 2>/dev/null || true
+    if (( GW_WATCH_PAUSED )); then gw systemctl start gw-watch.service || die "Failed to restart gw-watch.service inside the VM after Tailscale sign-in."; GW_WATCH_PAUSED=0; fi
   fi
 elif [[ $(json '(d.get("Self") or {}).get("HostName")' <<< "$gw_ts" 2>/dev/null || true) != "$GW_HOSTNAME" ]]; then
   gw tailscale set "--hostname=$GW_HOSTNAME"   # a gateway that joined under Lima's name
