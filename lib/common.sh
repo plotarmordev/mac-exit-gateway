@@ -212,8 +212,9 @@ subscription_ok() { [[ $1 =~ $SUBSCRIPTION_RE && ${#1} -le 2048 && $1 != *'{{'* 
 url_shape() { printf 'https link, %d characters' "${#1}"; }
 
 # subscription_preflight <url>: fetches the subscription in-memory via curl `-K -` (URL never
-# appears on argv or in logs), detects V2Ray/base64 or HTML mistakes, and prints a friendly
-# country summary. Returns 0 when verified (or unreachable before proxy exists), 1 on wrong format.
+# appears on argv or in logs), detects HTML mistakes or unreadable content, accepts both
+# Clash/Mihomo YAML and Mihomo-native base64/URI proxy lists, and prints a friendly summary.
+# Returns 0 when verified (or unreachable before proxy exists), 1 on wrong/empty format.
 subscription_preflight() {
   local url=$1 tmp rc
   tmp=$(mktemp "${TMPDIR:-/tmp}/mac-exit-gateway-sub.XXXXXX") || return 0
@@ -225,35 +226,46 @@ subscription_preflight() {
   fi
   if [[ ! -s $tmp ]]; then
     rm -f "$tmp"
-    note "Subscription preview returned empty output; the VM will retry when Mihomo starts."
-    return 0
+    echo "ERR:This link returned empty content. Check that you copied the full subscription link and that your subscription is active."
+    return 1
   fi
   python3 -c '
 import base64, re, sys
 
 text = sys.stdin.read().lstrip()
+if not text:
+    print("ERR:This link returned empty content. Check that you copied the full subscription link and that your subscription is active.")
+    sys.exit(1)
+
 low = text[:400].lower()
 if low.startswith("<!doctype") or low.startswith("<html") or "<html" in low:
-    print("ERR:This link returned a web page (HTML), not a Clash/Mihomo subscription. Check that you copied the subscription link, not the login page.")
+    print("ERR:This link returned a web page (HTML), not a subscription. Check that you copied the subscription link, not the login page.")
     sys.exit(1)
 
 has_proxies = bool(re.search(r"(?m)^proxies\s*:", text))
 if not has_proxies:
-    sample = text
-    if not re.match(r"^(vmess|vless|ss|ssr|trojan)://", sample):
-        try:
-            padded = re.sub(r"\s+", "", sample)
-            padded += "=" * ((4 - len(padded) % 4) % 4)
-            decoded = base64.b64decode(padded, validate=False).decode("utf-8", errors="ignore")
-            if re.search(r"(vmess|vless|ss|ssr|trojan)://", decoded):
-                sample = decoded
-        except Exception:
-            pass
-    if re.search(r"(vmess|vless|ss|ssr|trojan)://", sample):
-        print("ERR:This looks like a V2Ray/base64 link, not a Clash/Mihomo link. Copy the Clash/Mihomo subscription link from your provider (or add &flag=clash).")
-        sys.exit(1)
-    print("WARN:Could not find a `proxies:` section in the preview; Mihomo will still try to parse it.")
-    sys.exit(0)
+    uri_re = re.compile(r"^(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|anytls)://\S+", re.I)
+    raw_uris = [l.strip() for l in text.splitlines() if uri_re.match(l.strip())]
+    if raw_uris:
+        n = len(raw_uris)
+        noun = "node" if n == 1 else "nodes"
+        print(f"OK:Subscription looks good ({n} {noun} — Mihomo reads this natively)")
+        sys.exit(0)
+    try:
+        compact = re.sub(r"\s+", "", text).replace("-", "+").replace("_", "/")
+        if compact and re.fullmatch(r"[A-Za-z0-9+/=]+", compact):
+            padded = compact + "=" * ((4 - len(compact) % 4) % 4)
+            decoded = base64.b64decode(padded, validate=True).decode("utf-8", errors="ignore")
+            b64_uris = [l.strip() for l in decoded.splitlines() if uri_re.match(l.strip())]
+            if b64_uris:
+                n = len(b64_uris)
+                noun = "node" if n == 1 else "nodes"
+                print(f"OK:Subscription looks good ({n} {noun}, base64 format — Mihomo reads this natively)")
+                sys.exit(0)
+    except Exception:
+        pass
+    print("ERR:This link did not return a recognized Clash/Mihomo or proxy subscription. Check that you copied the full subscription link from your provider.")
+    sys.exit(1)
 
 in_proxies = False
 names = []
@@ -378,10 +390,11 @@ print("" if v is None else v)' "$1"
 
 # ---- the VM ---------------------------------------------------------------------------------
 # Everything that touches the VM runs as its owner. *_q variants are read-only questions.
-as_vmhost() { run sudo -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
+# Reset cwd and TMPDIR to /tmp so tools run as $VMHOST never fail getcwd() under mode-0750 homes.
+as_vmhost() { run sudo -H -u "$VMHOST" /usr/bin/env -C /tmp TMPDIR=/tmp LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
 lima() { as_vmhost "$LIMACTL" --tty=false "$@"; }
 # as_vmhost_q: the same as $VMHOST. Its exit status is the command's own.
-as_vmhost_q() { sudo -n -H -u "$VMHOST" env LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@" 2>/dev/null; }
+as_vmhost_q() { sudo -n -H -u "$VMHOST" /usr/bin/env -C /tmp TMPDIR=/tmp LIMA_HOME="$VMHOST_HOME/.lima" PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@" 2>/dev/null; }
 lima_q() { as_vmhost_q "$LIMACTL" --tty=false "$@"; }
 # gw <command...>: one command as root inside the VM (space-free arguments only).
 gw() { lima shell --workdir / "$VM" sudo "$@"; }
@@ -391,7 +404,25 @@ gw_q() { lima_q shell --workdir / "$VM" sudo "$@"; }
 # $VMHOST's. For files without secrets only.
 vmhost_file() { as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$1" "$2"; }
 
-vm_exists() { local n; while read -r n; do [[ $n == "$VM" ]] && return 0; done < <(lima_q list -q); return 1; }
+vm_has_config() { as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/lima.yaml"; }
+vm_dir_state() {
+  as_vmhost_q true || { echo error; return 1; }
+  as_vmhost_q test -d "$VMHOST_HOME/.lima/$VM" || { as_vmhost_q true || { echo error; return 1; }; echo absent; return 0; }
+  as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/lima.yaml" && { echo complete; return 0; }
+  if as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/basedisk" || as_vmhost_q test -f "$VMHOST_HOME/.lima/$VM/diffdisk"; then echo has-disks; return 0; fi
+  as_vmhost_q true || { echo error; return 1; }
+  echo partial
+}
+vm_exists() {
+  local n
+  while read -r n; do
+    if [[ $n == "$VM" ]]; then
+      vm_has_config && return 0
+      return 1
+    fi
+  done < <(lima_q list -q)
+  return 1
+}
 vm_running() { [[ $(lima_q list --json "$VM" | json '(d[0] if isinstance(d, list) else d)["status"]' 2>/dev/null || true) == Running ]]; }
 # vmhost_other_vms: the other Lima VMs in $VMHOST's account, one name per line. Fails when Lima
 # cannot be asked: then nobody may conclude that the account holds the gateway only.
@@ -423,10 +454,10 @@ vm_network_block() {  # <stage> <mac>
 # lima_net_block: the `networks:` block as it stands in the VM's own lima.yaml (header line
 # first), or nothing. A top-level key starts at the left edge with a letter.
 lima_net_block() {
-  lima_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | awk '
+  as_vmhost_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | awk '
     /^networks:/ { on = 1; print; next }
     on && /^[A-Za-z_]/ { exit }
-    on && /^-/ { print; next }
+    on && /^[[:space:]]*-/ { print; next }
     on && /^[[:space:]]+[A-Za-z_]/ { print; next }'
 }
 # yaml_with_block <yaml> <block file>: the YAML with its `networks:` block replaced by the
@@ -442,23 +473,34 @@ yaml_with_block() {
 # vm_ensure_networks <block>: the VM's Lima file gets exactly this `networks:` block. The VM
 # stops while the file changes and starts again. Should it not come back, the old file is
 # restored, the VM runs under its boot daemon as before, and 1 is returned.
+VM_NET_SWITCHED=0
 vm_ensure_networks() {
   local want=$1 cur
+  VM_NET_SWITCHED=0
   cur=$(lima_net_block | sed 1d || true)   # without the header line, like `want`
   [[ -n $cur ]] || die "cannot read the VM's lima.yaml"
   if [[ $cur == "$want" ]]; then ok "the VM's network is set ($ENV_STAGE)"; return 0; fi
   say "The VM's network changes: it stops for a moment and starts again."
   as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true   # no respawn meanwhile
+  wait_daemon_unloaded "$LIMA_LABEL"
   if vm_running; then lima stop "$VM" || lima stop -f "$VM" || true; fi
-  as_vmhost cp "$VMHOST_HOME/.lima/$VM/lima.yaml" "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch"
-  printf '%s\n' "$want" > "$RENDERED/networks.block"
-  lima_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" | yaml_with_block - "$RENDERED/networks.block" > "$RENDERED/lima.yaml.new"
-  grep -q '^networks:' "$RENDERED/lima.yaml.new" || die "the new lima.yaml has no networks block"
-  vmhost_file "$RENDERED/lima.yaml.new" "$VMHOST_HOME/.lima/$VM/lima.yaml"
+  as_vmhost cp "$VMHOST_HOME/.lima/$VM/lima.yaml" "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch" \
+    || { warn "Could not back up the VM's lima.yaml; restarting the VM unchanged."; vm_under_daemon || true; return 1; }
+  printf '%s\n' "$want" > "$RENDERED/networks.block" || { vm_under_daemon || true; return 1; }
+  if ! as_vmhost_q cat "$VMHOST_HOME/.lima/$VM/lima.yaml" > "$RENDERED/lima.yaml.orig" || [[ ! -s $RENDERED/lima.yaml.orig ]] \
+     || ! yaml_with_block "$RENDERED/lima.yaml.orig" "$RENDERED/networks.block" > "$RENDERED/lima.yaml.new" \
+     || ! grep -q '^networks:' "$RENDERED/lima.yaml.new"; then
+    warn "Could not read or update the VM's lima.yaml; restarting the VM unchanged."
+    vm_under_daemon || true; return 1
+  fi
+  vmhost_file "$RENDERED/lima.yaml.new" "$VMHOST_HOME/.lima/$VM/lima.yaml" \
+    || { warn "Could not install the updated lima.yaml; restoring the previous network file."; vm_restore_network || true; return 1; }
   (( DRY )) && return 0
+  VM_NET_SWITCHED=1
   if lima start "$VM" && vm_wait_ready; then return 0; fi
   warn "The VM did not come back with the new network. Its old network file is restored."
   vm_restore_network || true
+  VM_NET_SWITCHED=0
   return 1
 }
 # vm_restore_network: the VM's Lima file from before the last change goes back, and the VM
@@ -467,10 +509,21 @@ vm_restore_network() {
   vmhost_file "$VMHOST_HOME/.lima/$VM/lima.yaml.before-switch" "$VMHOST_HOME/.lima/$VM/lima.yaml"
   vm_under_daemon
 }
+# wait_daemon_unloaded <label>: polls launchd until a booted-out daemon finishes unloading so
+# an immediate bootstrap does not race with teardown.
+wait_daemon_unloaded() {
+  (( DRY )) && return 0
+  local i
+  for (( i = 0; i < 25; i++ )); do
+    as_root_q launchctl print "system/$1" >/dev/null 2>&1 || return 0
+    sleep 0.2
+  done
+}
 # vm_under_daemon: the VM is stopped and started by its boot daemon, as after a boot of the Mac.
 vm_under_daemon() {
   if vm_running; then lima stop "$VM" || lima stop -f "$VM" || true; fi
   as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true
+  wait_daemon_unloaded "$LIMA_LABEL"
   as_root launchctl bootstrap system "$DAEMONS/$LIMA_LABEL.plist"
   (( DRY )) && return 0
   vm_wait_ready
@@ -614,6 +667,7 @@ ensure_socket_vmnet() {
 install_daemon() {
   as_root install -o root -g wheel -m 644 "$1" "$DAEMONS/$2.plist"
   as_root launchctl bootout "system/$2" 2>/dev/null || true
+  wait_daemon_unloaded "$2"
   as_root launchctl bootstrap system "$DAEMONS/$2.plist"
 }
 # Bootout alone leaves the daemon set to come back on the next boot.

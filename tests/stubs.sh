@@ -60,13 +60,23 @@ cmdline=("$@") skip=0
 base=${1##*/}
 if [[ $base == env ]]; then
   skip=1
-  while [[ ${cmdline[skip]} == *=* ]]; do skip=$(( skip + 1 )); done
+  while (( skip < ${#cmdline[@]} )); do
+    case ${cmdline[skip]} in
+      -C | -u) skip=$(( skip + 2 )) ;;
+      -i | -0 | -) skip=$(( skip + 1 )) ;;
+      *=*) skip=$(( skip + 1 )) ;;
+      *) break ;;
+    esac
+  done
   base=${cmdline[skip]##*/}
 fi
 reads=
-case $base in cat | test | grep | '' ) reads=1 ;; esac
+case $base in cat | test | grep | true | '' ) reads=1 ;; esac
 line="sudo${name#sudo}${user:+ -u $user}"
-if [[ $user == vmhost ]]; then for a in "$@"; do _vmhost_readable "$a" || exit 1; done; fi
+if [[ $user == vmhost ]]; then
+  if _s vmhost_probe_fails; then _q "$line" "${cmdline[@]}"; exit 1; fi
+  for a in "$@"; do _vmhost_readable "$a" || exit 1; done
+fi
 if [[ -x $SUDOBIN/$base ]]; then
   if [[ -n $reads ]]; then _q "$line" "${cmdline[@]}"; else _m "$line" "${cmdline[@]}"; fi
   exec "$SUDOBIN/$base" "${cmdline[@]:$(( skip + 1 ))}"
@@ -88,7 +98,7 @@ case ${1:-} in
   list)
     _q limactl "$@"
     if _s list_fails; then echo "limactl: cannot list (as told)" >&2; exit 1; fi
-    if [[ ${2:-} == -q ]]; then { _s vm && echo gw; _s other_vm && echo other; true; }   # none: exit 0, as the real one
+    if [[ ${2:-} == -q ]]; then { ( _s vm || _s partial_vm ) && echo gw; _s other_vm && echo other; true; }   # none: exit 0, as the real one
     elif _s vm_running; then printf '[{"status":"Running"}]'
     elif _s vm; then printf '[{"status":"Stopped"}]'
     else printf '[]'; fi ;;
@@ -99,9 +109,10 @@ case ${1:-} in
     echo '%vmhost ALL=(vmhost:vmhost) NOPASSWD: /opt/socket_vmnet/bin/socket_vmnet --socket-group vmhost --vmnet-mode shared' ;;
   create)
     _m limactl "$@"
+    if _s partial_vm; then echo "limactl: instance gw already exists (broken partial dir)" >&2; exit 1; fi
     : > "$SIM/vm"
     # The instance's lima.yaml, as Lima writes it: the same networks block as the template.
-    awk '/^networks:/{on=1;print;next} on && /^[A-Za-z_]/{exit} on && /^-/{print;next} on && /^[[:space:]]+[A-Za-z_]/{print;next}' \
+    awk '/^networks:/{on=1;print;next} on && /^[A-Za-z_]/{exit} on && /^[[:space:]]*-/{print;next} on && /^[[:space:]]+[A-Za-z_]/{print;next}' \
       "$([[ ${@: -1} == /Users/vmhost/exit-gateway.yaml ]] && echo "$SIM/exit-gateway.yaml" || echo "${@: -1}")" > "$SIM/lima.yaml" ;;
   start)
     if [[ ${2:-} == gw ]]; then
@@ -111,11 +122,10 @@ case ${1:-} in
       : > "$SIM/vm_running"
     else _q limactl "$@"; fi ;;
   stop) _m limactl "$@"; rm -f "$SIM/vm_running" ;;
-  delete) _m limactl "$@"; rm -rf "$SIM/vm" "$SIM/vm_running" "$SIM/lima.yaml" "$SIM/vm_ts_up" "$SIM/provisioned" ;;
+  delete) _m limactl "$@"; rm -rf "$SIM/vm" "$SIM/partial_vm" "$SIM/vm_running" "$SIM/lima.yaml" "$SIM/vm_ts_up" "$SIM/provisioned" ;;
   autostart)
     _m limactl "$@"
     if [[ ${2:-} == enable ]]; then : > "$SIM/autostart"; else rm -f "$SIM/autostart"; fi ;;
-  cat) _q limactl "$@"; [[ ${2:-} == /Users/vmhost/.lima/gw/lima.yaml ]] && cat "$SIM/lima.yaml" 2>/dev/null ;;
   copy)
     _m limactl "$@"
     src=${@: -2:1}
@@ -140,7 +150,18 @@ case ${1:-} in
     cmd=${1:-} a2=${2:-} a3=${3:-}
     case "$cmd $a2" in
       "true ") ;;
-      "install -d" | "rm -rf") _m vm "$@" ;;
+      "install -d" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
+      "systemctl start")
+        _m vm "$@"
+        if _s gw_watch_start_fails && [[ $a3 == gw-watch.service ]]; then exit 1; fi ;;
+      "tar --no-same-owner")
+        _m vm "$@"
+        rm -rf "$SIM/staged" "$SIM/tar-in"
+        mkdir -p "$SIM/tar-in"
+        /usr/bin/tar -xpf - -C "$SIM/tar-in"
+        [[ -d $SIM/tar-in/guest ]] || { echo "limactl stub: tar stream missing guest/" >&2; exit 96; }
+        mv "$SIM/tar-in/guest" "$SIM/staged"
+        rmdir "$SIM/tar-in" ;;
       "bash /var/tmp/meg/guest/provision.sh")
         _m vm "$@"
         if _s provision_fails; then echo "provision: failed (as told)" >&2; exit 1; fi
@@ -331,8 +352,17 @@ if (( stdin_cfg )); then
   if _s curl_sub_v2ray; then
     printf 'dm1lc3M6Ly9leGFtcGxlCg==' | write_sub
     exit 0
+  elif _s curl_sub_b64; then
+    printf 'ss://YWVzLTI1Ni1nY206dGVzdA@198.51.100.5:443#US-01\nvmess://eyJ2IjoiMiJ9\nvless://uuid@198.51.100.5:443#JP-01\ntrojan://pass@198.51.100.5:443#EU-01\nhysteria2://pass@198.51.100.5:443#TW-01\n' | /usr/bin/base64 | write_sub
+    exit 0
   elif _s curl_sub_html; then
     printf '<!doctype html><html><body>Login</body></html>' | write_sub
+    exit 0
+  elif _s curl_sub_empty; then
+    : | write_sub
+    exit 0
+  elif _s curl_sub_garbage; then
+    printf '{"error":"invalid token"}\n' | write_sub
     exit 0
   fi
   printf 'proxies:\n  - {name: "剩余流量: 500GB", type: ss, server: 1.1.1.1, port: 443}\n  - {name: "🇺🇸 US Los Angeles 01", type: vmess, server: 1.1.1.2, port: 443}\n  - {name: "🇯🇵 JP Tokyo 01", type: vmess, server: 1.1.1.3, port: 443}\n  - {name: "🇩🇪 DE Frankfurt 01", type: vmess, server: 1.1.1.4, port: 443}\n' | write_sub
@@ -361,7 +391,7 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q sleep "$@"   # the kit's short waits do not slow the test down; a long one is kept
-if (( ${1:-0} > 10 )); then /bin/sleep "$1"; fi   # the real one: this folder's sleep is this file
+if [[ ${1:-0} =~ ^[0-9]+$ ]] && (( $1 > 10 )); then /bin/sleep "$1"; fi   # the real one: this folder's sleep is this file
 EOF
   for t in nc open; do
     cat > "$bin/$t" <<'EOF'
@@ -387,8 +417,10 @@ case ${1:-} in
     if [[ $last == */io.lima-vm.daemon.gw.plist ]]; then : > "$SIM/vm_running"; echo 3 > "$SIM/vm_booting"; fi ;;   # launchd starts the VM
   bootout)
     _m launchctl "$@"
-    rm -f "$SIM/loaded/${2##*/}"
-    if [[ ${2##*/} == io.lima-vm.daemon.gw ]]; then rm -f "$SIM/vm_running"; fi ;;    # and stops it
+    if _s "loaded/${2##*/}"; then
+      rm -f "$SIM/loaded/${2##*/}"
+      if [[ ${2##*/} == io.lima-vm.daemon.gw ]]; then rm -f "$SIM/vm_running"; fi    # and stops it
+    fi ;;
   kickstart) _m launchctl "$@" ;;
   *) echo "launchctl stub: unexpected command: $*" >&2; exit 97 ;;
 esac
@@ -489,22 +521,28 @@ exec python3 "$@"
 EOF
   cat > "$sudobin/cat" <<'EOF'
 #!/bin/bash
-# /var/root/.ssh/id_ed25519.pub, the installed sudoers file and Lima's network list.
+# /var/root/.ssh/id_ed25519.pub, the installed sudoers file, Lima's network list and lima.yaml.
 case ${1:-} in
   /var/root/.ssh/id_ed25519.pub) [[ -e $SIM/root_key ]] && echo 'ssh-ed25519 AAAASTUBPUBKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY mac-exit-gateway-canary' ;;
   /private/etc/sudoers.d/lima) [[ -e $SIM/sudoers ]] && cat "$SIM/sudoers" ;;
   /Users/vmhost/.lima/_config/networks.yaml) [[ -e $SIM/networks.yaml ]] && cat "$SIM/networks.yaml" ;;
+  /Users/vmhost/.lima/gw/lima.yaml)
+    if [[ -e $SIM/cat_lima_fail_second ]]; then
+      if [[ -e $SIM/cat_lima_seen ]]; then exit 1; fi
+      : > "$SIM/cat_lima_seen"
+    fi
+    [[ -e $SIM/lima.yaml ]] && cat "$SIM/lima.yaml" ;;
 esac
 exit 0
 EOF
-  cat > "$sudobin/test" <<'EOF'
+  cat > "$sudobin/tar" <<'EOF'
 #!/bin/bash
-# test -f <path>: true when the sandbox has the state that path stands for.
-[[ ${1:-} == -f ]] || exit 2
-case ${2:-} in
-  /var/root/.ssh/id_ed25519) [[ -e $SIM/root_key ]] ;;
-  *) false ;;
-esac
+# tar --no-xattrs --no-mac-metadata -cf - -C /Users/vmhost/meg-staging guest
+[[ -d $SIM/meg-staging ]] || { echo "tar stub: missing $SIM/meg-staging" >&2; exit 96; }
+tmp=$(mktemp -d "$T/tmp/tar-stage.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+/bin/cp -Rp "$SIM/meg-staging" "$tmp/guest"
+COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --no-mac-metadata -cf - -C "$tmp" guest
 EOF
   cat > "$sudobin/grep" <<'EOF'
 #!/bin/bash
@@ -554,10 +592,14 @@ exit 0
 EOF
   cat > "$sudobin/test" <<'EOF'
 #!/bin/bash
-# test -f <path>: is the file there? tailscaled's LaunchDaemon plist, root's SSH key.
+# test -f/-d <path>: is the file/folder there? tailscaled plist, root's SSH key, VM dir & lima.yaml.
 case " ${1:-} ${2:-} " in
   " -f /Library/LaunchDaemons/com.tailscale.tailscaled.plist ") [[ -e $SIM/loaded/com.tailscale.tailscaled ]] ;;
   " -f /var/root/.ssh/id_ed25519 ") [[ -e $SIM/root_key ]] ;;
+  " -f /Users/vmhost/.lima/gw/lima.yaml ") [[ -f $SIM/lima.yaml || ( -e $SIM/vm && ! -e $SIM/partial_vm && ! -e $SIM/partial_vm_disks ) ]] ;;
+  " -f /Users/vmhost/.lima/gw/basedisk ") [[ -e $SIM/partial_vm_disks ]] ;;
+  " -f /Users/vmhost/.lima/gw/diffdisk ") false ;;
+  " -d /Users/vmhost/.lima/gw ") [[ -e $SIM/vm || -e $SIM/partial_vm || -e $SIM/partial_vm_disks ]] ;;
   *) echo "test stub: unexpected question: $*" >&2; exit 97 ;;
 esac
 EOF
@@ -566,6 +608,7 @@ EOF
 for a in "$@"; do
   case $a in
     /Users/vmhost/meg-staging | /Users/vmhost/meg-staging/guest) rm -rf "$SIM/meg-staging" ;;
+    /Users/vmhost/.lima/gw) rm -rf "$SIM/partial_vm" "$SIM/vm" "$SIM/lima.yaml" ;;
     /Library/LaunchDaemons/*.plist) rm -f "$SIM/plists/${a##*/}" ;;
   esac
 done

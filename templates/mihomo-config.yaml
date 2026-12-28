@@ -38,29 +38,36 @@ dns:
   cache-algorithm: arc      # adaptive replacement cache cuts repeated DNS tail latency
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16      # = FAKE_IP_NET in /etc/gw/gw.env
-  fake-ip-filter:                    # answered with the real address: the gateway's own NTP then
-    - "+.pool.ntp.org"               # goes out directly (nftables lets udp/123 pass) and never
-    - "+.ntp.org"                    # depends on a proxy node or on mihomo staying up
+  fake-ip-filter:                    # answered with the real address: the gateway's own NTP & Tailscale then
+    - "+.pool.ntp.org"               # go out directly (nftables lets udp/123 & gw-wan pass) and never
+    - "+.ntp.org"                    # depend on a proxy node or on mihomo staying up
     - "ntp.ubuntu.com"
     - "ntp-bootstrap.ubuntu.com"
     - "time.cloudflare.com"
+    - "+.tailscale.com"
+    - "+.tailscale.io"
   default-nameserver:               # bootstrap IPs only (DoH upstreams below are IP-literal)
     - 223.5.5.5
     - 119.29.29.29
     - 1.1.1.1
   proxy-server-nameserver:          # proxy server hostnames: IP-literal DoH (no plaintext bootstrap)
     - https://223.5.5.5/dns-query
-    - https://1.1.1.1/dns-query
+    - https://120.53.53.53/dns-query
+  direct-nameserver:                # DIRECT dials (subscription pull, Tailscale): CN-reachable IP-literal DoH
+    - https://223.5.5.5/dns-query
+    - https://120.53.53.53/dns-query
   respect-rules: true               # every other lookup follows the rules (leaves through proxy)
   nameserver:                       # IP-literal DoH: prevents plaintext DNS bootstrap hijacking
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
-  nameserver-policy:                # NTP names resolved directly via IP-literal DoH
-    "+.pool.ntp.org": [https://223.5.5.5/dns-query, https://1.1.1.1/dns-query]
-    "+.ntp.org": [https://223.5.5.5/dns-query, https://1.1.1.1/dns-query]
-    "ntp.ubuntu.com": [https://223.5.5.5/dns-query, https://1.1.1.1/dns-query]
-    "ntp-bootstrap.ubuntu.com": [https://223.5.5.5/dns-query, https://1.1.1.1/dns-query]
-    "time.cloudflare.com": [https://223.5.5.5/dns-query, https://1.1.1.1/dns-query]
+  nameserver-policy:                # NTP & Tailscale names resolved directly via CN-reachable IP-literal DoH
+    "+.pool.ntp.org": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "+.ntp.org": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "ntp.ubuntu.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "ntp-bootstrap.ubuntu.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "time.cloudflare.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "+.tailscale.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "+.tailscale.io": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
 
 sniffer:                    # TLS SNI / HTTP Host of connections to fake IPs: domain rules apply
   enable: true

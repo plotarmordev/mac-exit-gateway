@@ -57,8 +57,8 @@ if (( ${#missing[@]} )); then
     echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu $TS_CODENAME main" \
       > /etc/apt/sources.list.d/tailscale.list
   fi
-  apt-get -o Acquire::Retries=5 update -q
-  apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends nftables conntrack iproute2 ethtool curl ca-certificates python3 tailscale
+  apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 update -q
+  apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 install -y -q --no-install-recommends nftables conntrack iproute2 ethtool curl ca-certificates python3 tailscale
   for t in nft conntrack ip ethtool curl python3 tailscale; do command -v "$t" >/dev/null || die "$t did not install"; done
   # Nothing in the VM may compete with the gateway for CPU and memory, and nothing may
   # fetch packages behind the firewall's back later.
@@ -95,11 +95,20 @@ netplan apply
 # cloud-init gave eth0 a default route too on the first boot: it has to go now.
 networkctl reconfigure eth0 >/dev/null 2>&1 || true
 i=0
-until grep -q 'dev lima0' <<< "$(ip -4 route show default)"; do
-  i=$(( i + 1 )); [ "$i" -le 30 ] || die "lima0 got no default route: is the cable or Wi-Fi connected?"
+while :; do
+  def_routes=$(ip -4 route show default)
+  if grep -q 'dev lima0' <<< "$def_routes" && ! grep -vq 'dev lima0' <<< "$def_routes"; then
+    break
+  fi
+  i=$(( i + 1 ))
+  if [ "$i" -gt 30 ]; then
+    if ! grep -q 'dev lima0' <<< "$def_routes"; then
+      die "lima0 got no default route: is the cable or Wi-Fi connected?"
+    fi
+    die "a second default route is left: $(tr '\n' ' ' <<< "$def_routes")"
+  fi
   sleep 2
 done
-if grep -vq 'dev lima0' <<< "$(ip -4 route show default)"; then die "a second default route is left: $(ip -4 route show default | tr '\n' ' ')"; fi
 
 # ---- 3. the gateway ------------------------------------------------------------------------
 echo "[3/4] firewall, policy routes, mihomo, gw-watch, tailscaled"
@@ -149,7 +158,7 @@ check "the firewall is loaded" "grep -q 'chain output' <<< \"\$(nft list table i
 check "IP forwarding is on" "[[ \$(cat /proc/sys/net/ipv4/ip_forward) == 1 ]]"
 check "the fail-closed policy rules exist" "grep -q '^5219:' <<< \"\$(ip -4 rule show)\" && grep -q '^5220:' <<< \"\$(ip -4 rule show)\" && grep -q '^5220:' <<< \"\$(ip -6 rule show)\""
 for u in nftables gw-policy gw-mihomo gw-watch tailscaled; do check "$u is active" "systemctl is-active --quiet $u"; done
-check "mihomo's controller refuses a call without the secret" "[[ \$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:9090/version) == 401 ]]"
+check "mihomo's controller refuses a call without the secret" "[[ \$(curl -s -m 3 --retry 5 --retry-connrefused --retry-delay 1 -o /dev/null -w '%{http_code}' http://127.0.0.1:9090/version) == 401 ]]"
 check "only lima0 has a default route" "grep -q 'dev lima0' <<< \"\$(ip -4 route show default)\" && ! grep -vq 'dev lima0' <<< \"\$(ip -4 route show default)\""
 rm -rf "$SRC"
 rmdir /var/tmp/meg 2>/dev/null || true

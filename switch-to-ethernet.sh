@@ -26,7 +26,7 @@ env_load
 [[ -n ${ENV_SUBSCRIPTION_URL} ]] || die "setup.sh has not run on this Mac yet (no .env). Run ./setup.sh first."
 # The password comes first, for a dry run too: without it sudo cannot ask Lima as $VMHOST, and in a
 # new Terminal the gateway VM would look as if it did not exist.
-sudo -v || die "This step needs your Mac password."
+sudo -n true 2>/dev/null || sudo -v || die "This step needs your Mac password."
 sudo_keepalive_start
 trap sudo_keepalive_stop EXIT
 vm_exists || die "The gateway VM ($VM) does not exist yet. Run ./setup.sh first."
@@ -74,10 +74,13 @@ elif (( DRY )); then
   ENV_GW_LAN_IP=
   note "Dry run: the gateway's home-LAN address is not known yet."
 else
-  warn "The VM got no address on the home LAN after the change. Its old network is restored."
-  ENV_STAGE=$old_stage
-  vm_restore_network || true
-  die "The move to Ethernet failed: the VM got no address on the home LAN. Is the cable plugged in? The gateway runs as before (on Wi-Fi). Run this script again when the cable is in."
+  if (( VM_NET_SWITCHED )); then
+    warn "The VM got no address on the home LAN after the change. Its old network is restored."
+    ENV_STAGE=$old_stage
+    vm_restore_network || true
+    die "The move to Ethernet failed: the VM got no address on the home LAN. Is the cable plugged in? The gateway runs as before (on Wi-Fi). Run this script again when the cable is in."
+  fi
+  die "The VM got no address on the home LAN. Its wired network config was not changed; check the cable or DHCP server and run this script again."
 fi
 (( DRY )) || env_save
 render_all

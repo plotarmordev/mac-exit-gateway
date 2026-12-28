@@ -33,7 +33,7 @@ fi
 if (( DRY )); then
   note "Dry run: nothing on this Mac is changed. Every command is printed instead."
 else
-  sudo -v || die "Removing the gateway needs your Mac password."
+  sudo -n true 2>/dev/null || sudo -v || die "Removing the gateway needs your Mac password."
 fi
 
 # Another VM in $VMHOST's account (not this kit's) lives in the folder this script would delete.
@@ -80,6 +80,13 @@ say "-- the VM (with the subscription link and all settings inside it)"
 if vm_exists; then
   lima stop "$VM" >/dev/null 2>&1 || true
   lima delete -f "$VM"
+elif (( ! DRY )) && id "$VMHOST" >/dev/null 2>&1; then
+  case $(vm_dir_state || true) in
+    partial) as_root rm -rf "$VMHOST_HOME/.lima/$VM" ;;
+    has-disks) warn "Found $VMHOST_HOME/.lima/$VM without lima.yaml, but VM disk images remain; leaving it untouched." ;;
+    complete) warn "VM folder $VMHOST_HOME/.lima/$VM still has lima.yaml (Lima could not list it); leaving it untouched." ;;
+    error) warn "Could not inspect $VMHOST_HOME/.lima/$VM; leaving it untouched." ;;
+  esac
 fi
 as_root env LIMA_HOME="$VMHOST_HOME/.lima" "$BREW_PREFIX/bin/limactl" autostart disable "$VM" 2>/dev/null || true
 as_root rm -f "$DAEMONS/$LIMA_LABEL.plist"

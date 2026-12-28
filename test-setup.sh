@@ -204,6 +204,15 @@ assert m.pick(["Auto-Fastest", "US-Auto"], "US-Auto") == "US-Auto"
 assert m.country_group("us") == "US-Auto"
 assert m.country_group("auto") == "Auto-Fastest"
 assert m.country_group("uk") == "EU-Auto"
+# Tailscale exit-node advertisement detection (legacy AdvertisesExitNode + Tailscale 1.106+ AdvertiseRoutes)
+assert m.advertises_exit_node_in('{"AdvertisesExitNode": true}') is True
+assert m.advertises_exit_node_in('{"AdvertisesExitNode": false, "AdvertiseRoutes": ["0.0.0.0/0", "::/0"]}') is True
+assert m.advertises_exit_node_in('{"AdvertiseRoutes": ["0.0.0.0/0", "::/0", "192.168.1.0/24"]}') is True
+assert m.advertises_exit_node_in('{"AdvertiseRoutes": ["0.0.0.0/0"]}') is False
+assert m.advertises_exit_node_in('{"AdvertiseRoutes": null}') is False
+assert m.advertises_exit_node_in("null") is False
+assert m.advertises_exit_node_in("AdvertisesExitNode: true\n") is True
+assert m.advertises_exit_node_in("AdvertisesExitNode: false\n") is False
 # Group summary & COMPATIBLE/DIRECT leak detection
 s = m.summarize_groups({
     "EXIT": {"now": "Auto-Fastest", "all": ["Auto-Fastest", "US-Auto"]},
@@ -257,6 +266,7 @@ chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_ha
 chk "modules-load-gateway.conf: the same modules as the verified one" test "$(body_hash "$KIT_SRC/guest/modules-load-gateway.conf")" = df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3
 chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6
 chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stall)" bash -c '! grep -Eq "^[[:space:]]*stack:[[:space:]]*(system|mixed)([[:space:]#]|$)" "$1/templates/mihomo-config.yaml"' _ "$KIT_SRC"
+chk "provision.sh forces IPv4 on apt-get and retries Mihomo controller check" bash -c 'grep -q "Acquire::ForceIPv4=true" "$1/guest/provision.sh" && grep -q -- "--retry 5 --retry-connrefused" "$1/guest/provision.sh"' _ "$KIT_SRC"
 chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
 chk "gw-mihomo.service re-attaches TUN routes on every restart" grep -qx 'ExecStartPost=/usr/local/lib/gw/gw-policy.sh tun-route' "$KIT_SRC/guest/gw-mihomo.service"
 chk "no shipped script pipes a command into grep -q (under pipefail an early hit fails the check)" bash -c 'cd "$1" && ! grep -nE "\|[[:space:]]*grep -[A-Za-z]*q" setup.sh switch-to-ethernet.sh verify.sh nodes.sh uninstall.sh lib/common.sh guest/provision.sh host/*.sh | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#" | grep .' _ "$KIT_SRC"
@@ -346,6 +356,8 @@ chk "loopback and 0.0.0.0/8 are rejected for clients" grep -qF -e 'IP-CIDR,0.0.0
 chk "everything else leaves through EXIT" grep -qF 'MATCH,EXIT' "$(r guest/mihomo-config.yaml)"
 chk "mihomo data-plane tuning enabled (tcp-concurrent, keep-alive-idle 15, arc DNS cache)" test "$(yaml_get 'str(d["tcp-concurrent"]) + ":" + str(d["keep-alive-idle"]) + ":" + str(d["dns"]["cache-algorithm"])' "$(r guest/mihomo-config.yaml)")" = "True:15:arc"
 chk "IP-literal DoH nameservers (no plaintext bootstrap leak)" test "$(yaml_get 'all(n.startswith("https://1.1.1.1") or n.startswith("https://8.8.8.8") for n in d["dns"]["nameserver"])' "$(r guest/mihomo-config.yaml)")" = True
+chk "CN-reachable DoH in direct-nameserver and proxy-server-nameserver (223.5.5.5, 120.53.53.53)" test "$(yaml_get 'd["dns"]["direct-nameserver"] == ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"] and d["dns"]["proxy-server-nameserver"] == ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"]' "$(r guest/mihomo-config.yaml)")" = True
+chk "Tailscale domains in fake-ip-filter and CN DoH nameserver-policy" test "$(yaml_get '"+.tailscale.com" in d["dns"]["fake-ip-filter"] and "+.tailscale.io" in d["dns"]["fake-ip-filter"] and d["dns"]["nameserver-policy"].get("+.tailscale.com") == ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"] and d["dns"]["nameserver-policy"].get("+.tailscale.io") == ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"]' "$(r guest/mihomo-config.yaml)")" = True
 chk "every filtered provider group sets empty-fallback: REJECT (zero COMPATIBLE/DIRECT leak)" test "$(yaml_get 'all(g.get("empty-fallback") == "REJECT" for g in d["proxy-groups"] if g.get("use"))' "$(r guest/mihomo-config.yaml)")" = True
 chk "EXIT starts on Auto-Fastest (never banner node #1)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="EXIT"][0]["proxies"][0]' "$(r guest/mihomo-config.yaml)")" = Auto-Fastest
 chk "AI-Claude, AI-OpenAI, and AI-Google (no-SG) routing groups exist" test "$(yaml_get 'all(n in {g["name"] for g in d["proxy-groups"]} for n in ("AI-Claude","AI-OpenAI","AI-Google","AI-Safe-NoSG","US-Auto","JP-Auto","EU-Auto","TW-Auto","SG-Auto","HK-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
@@ -375,13 +387,14 @@ chk "default install does NOT install zig or rustup" out_lacks "brew install -q 
 chk "default desk-wifi install does NOT clone socket_vmnet" out_lacks "git clone -q https://github.com/lima-vm/socket_vmnet"
 for p in "tailscaled install-system-daemon" "tailscale up" \
          "dseditgroup -o create vmhost" \
-         "limactl --tty=false create" "limactl --tty=false start gw" "provision.sh" \
-         "tailscale up --advertise-exit-node --hostname=exit-gateway" "limactl autostart enable gw --condition=boot" \
+         "limactl --tty=false create" "limactl --tty=false start gw" "stream /Users/vmhost/meg-staging/guest" "provision.sh" \
+         "tailscale up --advertise-exit-node --hostname=exit-gateway" \
          "launchctl bootstrap system /Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
          "launchctl bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist" \
          "pmset -a sleep 0" ; do
   chk "the plan shows: $p" out_has "$p"
 done
+chk "the plan does NOT invoke root limactl autostart enable (forbidden in Lima 2.3.2)" out_lacks "limactl autostart enable"
 chk "the plan does not start the canary on Wi-Fi" out_lacks "bootstrap system /Library/LaunchDaemons/com.mac-exit-gateway.canary.plist"
 chk "and says why" out_has "canary is not started yet"
 chk "no sign-in happens in a dry run" out_lacks "Sign-in link"
@@ -495,6 +508,14 @@ chk "the private staging folder was removed again" test ! -e "$T/sim/meg-staging
 chk "root's key was made for the canary" test -f "$T/sim/root_key"
 chk "only the public half went into the VM, usable from the home LAN only" file_has 'from="192.168.1.0/24",restrict ssh-ed25519 AAAASTUBPUBKEY' "$T/sim/staged/authorized_keys"
 chk "the staged tree has no secret in a readable file: mihomo config is 600" mode_is 600 "$T/sim/staged/mihomo-config.yaml"
+chk "tar stream produced zero AppleDouble files in staged guest tree" bash -c '[[ -z $(find "$1/sim/staged" -name "._*") ]]' _ "$T"
+chk "as_vmhost resets cwd and TMPDIR to /tmp (prevents GNU rsync/getcwd errno 13)" log_has "/usr/bin/env${L}-C${L}/tmp${L}TMPDIR=/tmp"
+chk "setup.sh never invokes limactl autostart enable as root" log_lacks "limactl${L}autostart${L}enable"
+chk "setup.sh never uses limactl copy -r (rsync)" log_lacks "limactl${L}--tty=false${L}copy${L}-r"
+chk "gw-watch.service is paused around interactive Tailscale login and restarted after" log_order \
+  "vm${L}systemctl${L}stop${L}gw-watch.service" "vm${L}tailscale${L}up${L}--advertise-exit-node" "vm${L}systemctl${L}start${L}gw-watch.service"
+chk "wait_daemon_unloaded polls launchctl print between bootout and bootstrap" log_order \
+  "launchctl${L}bootout${L}system/io.lima-vm.daemon.gw" "launchctl${L}print${L}system/io.lima-vm.daemon.gw" "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
 chk ".env has this Mac's tailnet address" env_has "MINI_TS_IP=100.64.1.2"
 chk ".env has the gateway's tailnet address" env_has "GW_TS_IP=100.101.102.103"
 chk ".env remembers that it made the account" env_has "CREATED_VMHOST=1"
@@ -511,11 +532,11 @@ chk "the commands ran in this order" log_order \
   "sudo -v" "tailscaled${L}install-system-daemon" "tailscale${L}up" "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" \
   "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost" \
   "limactl${L}--tty=false${L}validate" "limactl${L}--tty=false${L}create${L}--name${L}gw" "limactl${L}--tty=false${L}start${L}gw" \
-  "limactl${L}--tty=false${L}copy${L}-r" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up${L}--advertise-exit-node" \
-  "limactl${L}--tty=false${L}stop${L}gw" "limactl${L}autostart${L}enable${L}gw" \
+  "vm${L}tar${L}--no-same-owner" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up${L}--advertise-exit-node" \
+  "limactl${L}--tty=false${L}stop${L}gw" \
   "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist" \
   "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/com.mac-exit-gateway.link-watch.plist" "pmset${L}-a"
-chk "the gateway was staged into the VM before its installer ran" log_order "limactl${L}--tty=false${L}copy" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh"
+chk "the gateway was staged into the VM before its installer ran" log_order "vm${L}tar${L}--no-same-owner" "vm${L}bash${L}/var/tmp/meg/guest/provision.sh"
 chk "the VM was logged into Tailscale after the installer" log_order "vm${L}bash${L}/var/tmp/meg/guest/provision.sh" "vm${L}tailscale${L}up"
 chk "the group is made before its number is read (a missing group must not stop the install)" log_order "sudo${L}dseditgroup${L}-o${L}create${L}vmhost" "sudo${L}dscl${L}.${L}-create${L}/Users/vmhost${L}PrimaryGroupID${L}504"
 chk "nothing from the private rendered/ folder is handed to vmhost (it could not read it)" bash -c '! grep " -u vmhost" "$1" | grep -q "/rendered/"' _ "$T/stub.log"
@@ -694,6 +715,7 @@ chk "nodes.sh dashboard --dry-run exits 0" rc_is 0
 answers "https://new-sub.example.invalid/clash"
 kit nodes.sh set-sub
 chk "nodes.sh set-sub swaps subscription without VM reboot" rc_is 0
+chk "set-sub copies via scp backend (never GNU rsync)" log_has "limactl${L}--tty=false${L}copy${L}--backend=scp"
 chk "set-sub updated .env" env_has "SUBSCRIPTION_URL=https://new-sub.example.invalid/clash"
 chk "set-sub called gw-ctl apply-sub" log_has "vm${L}gw-ctl${L}apply-sub${L}/var/tmp/meg/mihomo-config.yaml"
 rm -f "$T/sim/vm_running"
@@ -701,6 +723,71 @@ kit nodes.sh
 chk "VM off: refused" rc_is 1
 : > "$T/sim/vm_running"
 rm -f "$T/stdin"
+
+section "2h-bis. Regression tests: base64 preflight, partial VM recovery, lima_net_block"
+# 1. subscription_preflight accepts base64 proxy lists natively and rejects HTML / empty / garbage
+sandbox preflight
+installed
+: > "$T/sim/curl_sub_b64"
+pre_out=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; subscription_preflight "$2"' _ "$T/repo" "$URL")
+pre_rc=$?
+chk "base64 subscription preflight succeeds (exit 0)" test "$pre_rc" = 0
+chk "base64 subscription preflight reports native Mihomo count" grep -qF "OK:Subscription looks good (5 nodes, base64 format — Mihomo reads this natively)" <<< "$pre_out"
+rm -f "$T/sim/curl_sub_b64"; : > "$T/sim/curl_sub_html"
+pre_out=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; subscription_preflight "$2"' _ "$T/repo" "$URL")
+pre_rc=$?
+chk "HTML login page fails subscription preflight" test "$pre_rc" = 1
+chk "HTML error message is clear" grep -qF "ERR:This link returned a web page (HTML)" <<< "$pre_out"
+rm -f "$T/sim/curl_sub_html"; : > "$T/sim/curl_sub_empty"
+pre_out=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; subscription_preflight "$2"' _ "$T/repo" "$URL")
+pre_rc=$?
+chk "empty response fails subscription preflight" test "$pre_rc" = 1
+chk "empty response returns ERR" grep -qF "ERR:This link returned empty content" <<< "$pre_out"
+rm -f "$T/sim/curl_sub_empty"; : > "$T/sim/curl_sub_garbage"
+pre_out=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; subscription_preflight "$2"' _ "$T/repo" "$URL")
+pre_rc=$?
+chk "unrecognized response fails subscription preflight" test "$pre_rc" = 1
+chk "unrecognized response returns ERR" grep -qF "ERR:This link did not return a recognized" <<< "$pre_out"
+rm -f "$T/sim/curl_sub_garbage"
+
+# 2. lima_net_block uses as_vmhost_q cat (never limactl cat) and handles indented YAML list items
+printf 'vmType: vz\nnetworks:\n  - vzNAT: true\n    macAddress: "52:55:55:03:0a:11"\nmounts: []\n' > "$T/sim/lima.yaml"
+rm -f "$T/sim/no_ticket"
+net_out=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; lima_net_block' _ "$T/repo")
+chk "lima_net_block parses indented list items via as_vmhost_q cat" bash -c 'grep -qF -- "- vzNAT: true" <<< "$1" && grep -qF "macAddress:" <<< "$1" && ! grep -qF "mounts:" <<< "$1"' _ "$net_out"
+chk "lima_net_block passes /usr/bin/env -C /tmp TMPDIR=/tmp and never calls limactl cat" bash -c 'grep -qF "/usr/bin/env	-C	/tmp	TMPDIR=/tmp" "$1" && ! grep -qF "limactl	cat" "$1"' _ "$T/stub.log"
+
+# 3. Partial/broken VM directory recovery (interrupted download left dir with no lima.yaml)
+sandbox partial-vm
+installed
+health_json healthy "$T/sim/health.json"
+: > "$T/sim/partial_vm"
+answers "$URL" "" ""
+kit setup.sh --yes
+chk "partial broken VM dir (no lima.yaml) is auto-recovered by setup.sh" rc_is 0
+chk "partial broken VM dir printed friendly cleanup notice" out_has "Found an incomplete VM folder from an interrupted earlier run"
+chk "partial broken VM dir was removed before limactl create" log_order "sudo${L}rm${L}-rf${L}/Users/vmhost/.lima/gw" "limactl${L}--tty=false${L}create${L}--name${L}gw"
+chk "recovered VM is running and provisioned" test -f "$T/sim/vm" -a -f "$T/sim/vm_running" -a -f "$T/sim/provisioned" -a ! -e "$T/sim/partial_vm"
+
+# 4. Partial dir with intact VM disks (basedisk), failed probe, and failed gw-watch restart
+sandbox partial-disks; installed; health_json healthy "$T/sim/health.json"; : > "$T/sim/partial_vm_disks"
+answers "$URL" "" ""; kit setup.sh --yes
+chk "partial VM dir with intact disk images refuses deletion" rc_is 1
+chk "explains intact disk images are preserved" out_has "intact VM disk images"
+chk "never ran rm -rf on VM dir with intact disks" log_lacks "sudo${L}rm${L}-rf${L}/Users/vmhost/.lima/gw"
+rm -f "$T/sim/partial_vm_disks"; : > "$T/sim/vmhost_probe_fails"; rm -f "$T/sim/no_ticket"
+probe_state=$(env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" \
+  /bin/bash -c 'source "$1/lib/common.sh"; vm_dir_state' _ "$T/repo" || true)
+chk "failed vmhost probe reports error, never partial" test "$probe_state" = error
+rm -f "$T/sim/vmhost_probe_fails"; : > "$T/sim/gw_watch_start_fails"
+kit setup.sh --yes
+chk "failed gw-watch restart after ts_login stops setup cleanly" rc_is 1
+chk "prints clear gw-watch restart failure message" out_has "Failed to restart gw-watch.service"
 
 section "2i. switch-to-ethernet.sh, on a gateway that was set up on Wi-Fi"
 sandbox switch
@@ -719,6 +806,15 @@ chk "dry run: the plan shows the canary" out_has "launchctl bootstrap system /Li
 chk "dry run: the plan shows the Wi-Fi question" out_has "networksetup -setairportpower"
 chk "dry run: changes nothing" test "$(wc -c < "$T/stub-mut.log" | tr -d ' ')" = "$before"
 chk "dry run: .env is not changed" env_has "STAGE=desk-wifi"
+# A failed lima.yaml read during vm_ensure_networks preserves lima.yaml and restarts the boot daemon.
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/cat_lima_fail_second"
+kit switch-to-ethernet.sh --yes
+chk "failed lima.yaml read aborts switch-to-ethernet cleanly" rc_is 1
+chk "original lima.yaml was NOT overwritten with networks-only content" file_has "- vzNAT: true" "$T/sim/lima.yaml"
+chk "boot daemon was restored after failed lima.yaml read" log_has "launchctl${L}bootstrap${L}system${L}/Library/LaunchDaemons/io.lima-vm.daemon.gw.plist"
+rm -f "$T/sim/cat_lima_fail_second" "$T/sim/cat_lima_seen"
+LOG_FROM=0
 # The VM does not come back with the new network: the old file goes back, the VM under its daemon.
 LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
 : > "$T/sim/start_fails"
@@ -761,6 +857,15 @@ chk "a second run is fine" rc_is 0
 chk "nothing to change then" out_has "the VM's network is set (wired-ethernet)"
 chk "the host key is still there once" count_in "exit-gateway ssh-ed25519 AAAASTUBHOSTKEY" "$T/sim/known_hosts" 1
 chk "the Wi-Fi is switched off when asked for" log_has "networksetup${L}-setairportpower${L}en1${L}off"
+# Wired rerun where vm_ensure_networks made no change must NOT restore stale Wi-Fi .before-switch backup!
+LOG_FROM=$(wc -l < "$T/stub.log" | tr -d ' ')
+: > "$T/sim/no_lan_ip"
+kit switch-to-ethernet.sh --yes
+chk "wired rerun with missing LAN IP exits 1" rc_is 1
+chk "wired rerun preserves bridged lima.yaml (does not revert to stale Wi-Fi backup)" file_has "- lima: bridged" "$T/sim/lima.yaml"
+chk "wired rerun did not copy lima.yaml.before-switch back" bash -c '! tail -n +"$(( $1 + 1 ))" "$2/stub.log" | grep -qF "lima.yaml.before-switch"' _ "$LOG_FROM" "$T"
+rm -f "$T/sim/no_lan_ip"
+LOG_FROM=0
 : > "$T/sim/en0_down"
 kit switch-to-ethernet.sh --yes --dry-run
 chk "no cable: refuses" rc_is 1
