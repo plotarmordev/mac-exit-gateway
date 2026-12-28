@@ -26,7 +26,7 @@ env_load
 [[ -n ${ENV_SUBSCRIPTION_URL} ]] || die "setup.sh has not run on this Mac yet (no .env). Run ./setup.sh first."
 # The password comes first, for a dry run too: without it sudo cannot ask Lima as $VMHOST, and in a
 # new Terminal the gateway VM would look as if it did not exist.
-sudo -v || die "This step needs your Mac password."
+sudo -n true 2>/dev/null || sudo -v || die "This step needs your Mac password."
 sudo_keepalive_start
 trap sudo_keepalive_stop EXIT
 vm_exists || die "The gateway VM ($VM) does not exist yet. Run ./setup.sh first."

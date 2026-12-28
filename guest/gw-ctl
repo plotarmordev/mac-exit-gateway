@@ -138,6 +138,18 @@ def country_group(code):
     raise ValueError("unknown country %r (try: US, JP, EU, TW, SG, KR, HK, auto, ai)" % (code,))
 
 
+def advertises_exit_node_in(text):
+    """True when `tailscale debug prefs` reports exit-node advertisement (legacy or 1.106+ routes)."""
+    try:  # older versions print JSON, newer ones "Key: value" lines
+        d = json.loads(text)
+        if not isinstance(d, dict):
+            return False
+        routes = set(d.get("AdvertiseRoutes") or [])
+        return bool(d.get("AdvertisesExitNode")) or {"0.0.0.0/0", "::/0"}.issubset(routes)
+    except ValueError:
+        return re.search(r"AdvertisesExitNode:\s*true", text) is not None
+
+
 def summarize_groups(proxies_map):
     """Build a compact health summary from Mihomo's GET /proxies `proxies` mapping."""
     out = {}
@@ -225,11 +237,7 @@ def tailnet():
     except ValueError:
         out["backend"], out["online"] = None, False
     text = sh(["tailscale", "debug", "prefs"])
-    try:  # older versions print JSON, newer ones "Key: value" lines
-        d = json.loads(text)
-        out["advertises_exit_node"] = bool(d.get("AdvertisesExitNode"))
-    except ValueError:
-        out["advertises_exit_node"] = re.search(r"AdvertisesExitNode:\s*true", text) is not None
+    out["advertises_exit_node"] = advertises_exit_node_in(text)
     return out
 
 

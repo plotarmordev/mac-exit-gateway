@@ -3,6 +3,7 @@
 # the docs, Lima's and mihomo's own internal ranges, and public DNS servers.
 # test-setup.sh fails on any other one (a real home or tailnet address looks the same).
 0.0.0.0
+0.0.0.0/0
 0.0.0.0/8
 1.1.1.1
 1.1.1.2
@@ -28,6 +29,7 @@
 100.127.1.2
 100.128.0.1
 119.29.29.29
+120.53.53.53
 127.0.0.0/8
 127.0.0.1
 169.254.0.0/16

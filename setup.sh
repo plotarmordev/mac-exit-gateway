@@ -180,7 +180,7 @@ fi
 if (( ! DRY )); then
   confirm "Install now? This creates a service account, a VM and system services on this Mac." || die "Nothing was changed."
   say "macOS will now ask for your Mac password once (needed to install background services)."
-  sudo -v || die "The install needs your Mac password."
+  sudo -n true 2>/dev/null || sudo -v || die "The install needs your Mac password."
   sudo_keepalive_start
   trap cleanup EXIT
 fi
@@ -322,6 +322,10 @@ if vm_exists; then
     lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
   fi
 else
+  if (( ! DRY )) && as_vmhost_q test -d "$VMHOST_HOME/.lima/$VM" && ! vm_has_config; then
+    warn "Found an incomplete VM folder from an interrupted earlier run (no lima.yaml). Cleaning it up and starting fresh..."
+    as_root rm -rf "$VMHOST_HOME/.lima/$VM"
+  fi
   lima create --name "$VM" "$VMHOST_HOME/exit-gateway.yaml" || die "The VM could not be made (Lima's message is above). Run setup.sh again."
   say "Starting the VM. The first time it also downloads the system image (about 940 MB)."
   lima start "$VM" || die "The VM did not start (Lima's message is above). Run setup.sh again."
@@ -348,8 +352,12 @@ as_root cp -R "$RENDERED/guest" "$VMHOST_HOME/meg-staging/"
 as_root chown -R "$VMHOST:$VMHOST" "$VMHOST_HOME/meg-staging"
 gw install -d -m 700 -o "$VMHOST" /var/tmp/meg
 gw rm -rf /var/tmp/meg/guest
-lima copy -r "$VMHOST_HOME/meg-staging/guest" "$VM:/var/tmp/meg/"
-# limactl copy puts the folder into the target folder, as scp -r does: /var/tmp/meg/guest.
+if (( DRY )); then
+  say "      + stream $VMHOST_HOME/meg-staging/guest -> $VM:/var/tmp/meg/guest via tar over limactl shell"
+else
+  as_vmhost COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --no-mac-metadata -cf - -C "$VMHOST_HOME/meg-staging" guest \
+    | gw tar --no-same-owner -xpf - -C /var/tmp/meg
+fi
 gw bash /var/tmp/meg/guest/provision.sh
 as_root rm -rf "$VMHOST_HOME/meg-staging"
 STAGED=0
@@ -364,7 +372,13 @@ if [[ $(json 'd.get("BackendState")' <<< "$gw_ts" 2>/dev/null || true) != Runnin
     gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME"
   else
     say "Sign-in 2 of 2 ($GW_HOSTNAME VM): connects the virtual gateway your phone and laptop will use."
-    ts_login gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME" || die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
+    # Pause gw-watch during interactive Tailscale login so it does not restart tailscaled while NeedsLogin.
+    gw systemctl stop gw-watch.service 2>/dev/null || true
+    if ! ts_login gw tailscale up --advertise-exit-node "--hostname=$GW_HOSTNAME"; then
+      gw systemctl start gw-watch.service 2>/dev/null || true
+      die "The gateway's Tailscale sign-in did not finish. Run setup.sh again to retry."
+    fi
+    gw systemctl start gw-watch.service 2>/dev/null || true
   fi
 elif [[ $(json '(d.get("Self") or {}).get("HostName")' <<< "$gw_ts" 2>/dev/null || true) != "$GW_HOSTNAME" ]]; then
   gw tailscale set "--hostname=$GW_HOSTNAME"   # a gateway that joined under Lima's name
@@ -401,10 +415,11 @@ render_all
 
 # 6i. the VM under its own boot daemon, the canary, link-watch, log rotation, power settings.
 say "-- boot daemon, canary, log rotation, power settings"
-if vm_running || (( DRY )); then lima stop "$VM"; fi
-as_root env LIMA_HOME="$VMHOST_HOME/.lima" "$LIMACTL" autostart enable "$VM" --condition=boot --user="$VMHOST"
-as_root install -o root -g wheel -m 644 "$RENDERED/lima-gw.plist" "$DAEMONS/io.lima-vm.daemon.gw.plist"
 as_root launchctl bootout "system/$LIMA_LABEL" 2>/dev/null || true
+wait_daemon_unloaded "$LIMA_LABEL"
+if vm_running || (( DRY )); then lima stop "$VM" || lima stop -f "$VM" || true; fi
+# Lima 2.3.2 forbids running limactl as root; rendered/lima-gw.plist is installed and bootstrapped directly below.
+as_root install -o root -g wheel -m 644 "$RENDERED/lima-gw.plist" "$DAEMONS/io.lima-vm.daemon.gw.plist"
 as_root launchctl bootstrap system "$DAEMONS/io.lima-vm.daemon.gw.plist"
 as_root install -d -o root -g wheel -m 755 "$LIBEXEC"
 as_root install -o root -g wheel -m 755 "$REPO/host/link-watch.sh" "$LIBEXEC/link-watch.sh"

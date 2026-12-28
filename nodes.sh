@@ -46,7 +46,7 @@ if (( DRY )); then
 fi
 
 # Without the password sudo cannot ask Lima as $VMHOST: in a new Terminal the VM would look stopped.
-sudo -v || die "This needs your Mac password."
+sudo -n true 2>/dev/null || sudo -v || die "This needs your Mac password."
 if ! vm_running; then die "The gateway VM ($VM) is not running. Run ./setup.sh first."; fi
 
 if (( REFRESH )); then
@@ -117,7 +117,7 @@ PY
     # The staged copy holds the link: it is deleted whether or not it reached the VM.
     applied=1
     { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
-      && lima copy "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
     as_root rm -rf "$VMHOST_HOME/meg-staging"
     if (( applied )) && ! gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
     if (( ! applied )); then

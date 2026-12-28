@@ -50,7 +50,7 @@ if (( DRY )); then
 fi
 
 title "This Mac"
-sudo -v || die "verify.sh only reads, but some of it needs the Mac password once."
+sudo -n true 2>/dev/null || sudo -v || die "verify.sh only reads, but some of it needs the Mac password once."
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/mac-exit-gateway.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 sudo -n "$TS_CLI" status --json > "$TMP/ts.json" 2>/dev/null || true
