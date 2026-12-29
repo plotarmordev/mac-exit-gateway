@@ -214,12 +214,12 @@ proxy-groups:
       - Manual-Pick
 
   # ---- Filtered country & smart pools (empty-fallback: REJECT prevents COMPATIBLE/DIRECT leak) ----
-  # Excludes geo-blocked regions (HK/CN/MO/RU/BY/KP/IR/SY/CU) so default EXIT never flips to HK/CN.
-  # Users who explicitly want Hong Kong can still pick HK-Auto in EXIT via `./nodes.sh country HK`.
+  # Excludes geo-blocked regions (HK/CN/MO/RU/BY/KP/IR/SY/CU, including HK01/CN_02 style names)
+  # so default EXIT never flips to HK/CN. Users who want HK can pick HK-Auto via `./nodes.sh country HK`.
   - name: Auto-Fastest
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|\\bHK\\b|🇨🇳|中国|China|\\bCN\\b|🇲🇴|澳门|Macau|Macao|\\bMO\\b|🇷🇺|俄罗斯|Russia|\\bRU\\b|🇧🇾|白俄|Belarus|\\bBY\\b|🇰🇵|朝鲜|\\bKP\\b|🇮🇷|伊朗|Iran|\\bIR\\b|🇸🇾|叙利亚|\\bSY\\b|🇨🇺|古巴|\\bCU\\b)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
@@ -230,7 +230,7 @@ proxy-groups:
   - name: AI-Safe-Auto
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|\\bHK\\b|🇨🇳|中国|China|\\bCN\\b|🇲🇴|澳门|Macau|Macao|\\bMO\\b|🇷🇺|俄罗斯|Russia|\\bRU\\b|🇧🇾|白俄|Belarus|\\bBY\\b|🇰🇵|朝鲜|\\bKP\\b|🇮🇷|伊朗|Iran|\\bIR\\b|🇸🇾|叙利亚|\\bSY\\b|🇨🇺|古巴|\\bCU\\b)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
@@ -243,7 +243,7 @@ proxy-groups:
   - name: AI-Safe-NoSG
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|流媒体|\\|CTCU(\\||$)|🇸🇬|新加坡|狮城|Singapore|\\bSG\\b|🇭🇰|香港|Hong.?Kong|\\bHK\\b|🇨🇳|中国|China|\\bCN\\b|🇲🇴|澳门|Macau|Macao|\\bMO\\b|🇷🇺|俄罗斯|Russia|\\bRU\\b|🇧🇾|白俄|Belarus|\\bBY\\b|🇰🇵|朝鲜|\\bKP\\b|🇮🇷|伊朗|Iran|\\bIR\\b|🇸🇾|叙利亚|\\bSY\\b|🇨🇺|古巴|\\bCU\\b)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|流媒体|\\|CTCU(\\||$)|🇸🇬|新加坡|狮城|Singapore|(^|[^a-z])(SG|SGP|SIN)([^a-z]|$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://www.gstatic.com/generate_204
     expected-status: "204"

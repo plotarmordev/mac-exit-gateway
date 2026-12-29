@@ -87,12 +87,16 @@ PY
     [[ -n ${ENV_HOME_LAN:-} && -n ${ENV_CONTROLLER_SECRET:-} && -n ${ENV_SUBSCRIPTION_URL:-} ]] || die ".env is incomplete: run ./setup.sh first."
     TS_CLI=$BREW_PREFIX/bin/tailscale
     render_all
-    say "Applying rendered Mihomo config (validates with mihomo -t, keeps cached provider, restarts only gw-mihomo)..."
+    say "Applying rendered Mihomo config (updates gw-ctl, validates with mihomo -t, keeps cached provider, restarts only gw-mihomo)..."
     as_root mkdir -p "$VMHOST_HOME/meg-staging"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 755 "$REPO/guest/gw-ctl" "$VMHOST_HOME/meg-staging/gw-ctl"
     as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
     applied=1
     { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
-      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/gw-ctl" "$VM:/var/tmp/meg/gw-ctl" \
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml" \
+      && gw install -o root -g root -m 755 /var/tmp/meg/gw-ctl /usr/local/bin/gw-ctl \
+      && gw rm -rf /var/tmp/meg/gw-ctl; } || applied=0
     as_root rm -rf "$VMHOST_HOME/meg-staging"
     if (( applied )) && ! gw gw-ctl apply-config /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
     (( applied )) || die "the rendered Mihomo config was not applied (previous config kept)"

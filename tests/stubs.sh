@@ -133,6 +133,9 @@ case ${1:-} in
     if [[ $dst == gw:/var/tmp/meg/mihomo-config.yaml ]]; then
       [[ $src == /Users/vmhost/meg-staging/mihomo-config.yaml && -f $SIM/meg-staging-sub ]] || { echo "limactl stub: missing staged sub config: $src" >&2; exit 96; }
       cp "$SIM/meg-staging-sub" "$SIM/staged-sub.yaml"
+    elif [[ $dst == gw:/var/tmp/meg/gw-ctl ]]; then
+      [[ $src == /Users/vmhost/meg-staging/gw-ctl && -f $SIM/meg-staging-gwctl ]] || { echo "limactl stub: missing staged gw-ctl: $src" >&2; exit 96; }
+      cp "$SIM/meg-staging-gwctl" "$SIM/staged-gwctl"
     else
       [[ $dst == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: $dst" >&2; exit 97; }
       # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
@@ -150,7 +153,7 @@ case ${1:-} in
     cmd=${1:-} a2=${2:-} a3=${3:-}
     case "$cmd $a2" in
       "true ") ;;
-      "install -d" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
+      "install -d" | "install -o" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
       "systemctl start")
         _m vm "$@"
         if _s gw_watch_start_fails && [[ $a3 == gw-watch.service ]]; then exit 1; fi ;;
@@ -604,6 +607,7 @@ case $dst in
   /Users/vmhost/.lima/gw/lima.yaml) if [[ $src == */lima.yaml.before-switch ]]; then cp "$SIM/lima.yaml.before-switch" "$SIM/lima.yaml"; else cp "$src" "$SIM/lima.yaml"; fi ;;   # new, or the old one back
   /Users/vmhost/exit-gateway.yaml) cp "$src" "$SIM/exit-gateway.yaml" ;;
   /Users/vmhost/meg-staging/mihomo-config.yaml) cp "$src" "$SIM/meg-staging-sub" ;;
+  /Users/vmhost/meg-staging/gw-ctl) cp "$src" "$SIM/meg-staging-gwctl" ;;
   /Library/LaunchDaemons/*) mkdir -p "$SIM/plists"; cp "$src" "$SIM/plists/${dst##*/}" ;;
 esac
 exit 0
