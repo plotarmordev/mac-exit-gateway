@@ -155,10 +155,10 @@ else
   else fail "no internet through the gateway's exit node (HTTP ${code}): pick another country with ./nodes.sh"; fi
 
   # Zero IP leak check via Cloudflare trace (requires complete gateway and direct baseline traces)
-  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --proxy "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --noproxy '' -x "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
   gw_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$gw_trace")
   gw_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$gw_trace")
-  dir_trace=$(curl -s --connect-timeout 4 --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  dir_trace=$(curl -s --connect-timeout 4 --max-time 8 --noproxy '*' https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
   dir_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$dir_trace")
   dir_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$dir_trace")
   if [[ -z $gw_ip || -z $gw_loc || ! $gw_ip =~ ^[0-9A-Fa-f:.]+$ ]]; then

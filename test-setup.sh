@@ -988,6 +988,16 @@ rm -f "$T/sim/curl_trace_direct_partial"
 kit verify.sh
 chk "matching gateway and direct IP fails verify.sh as IP leak" rc_is 1
 chk "IP leak failure message printed" out_has "IP leak detected"
+rm -f "$T/sim/no_ticket"
+env -i PATH="$T/bin" HOME="$T/home" TMPDIR="$T/tmp" T="$T" SIM="$T/sim" BIN="$T/bin" SUDOBIN="$T/sudobin" KIT="$T/repo" \
+  STUB_LOG="$T/stub.log" STUB_MUT="$T/stub-mut.log" GUARD_LOG="$T/guard.log" MAC_EXIT_GATEWAY_TS_APP="$T/sim/Tailscale.app" \
+  HTTPS_PROXY="http://127.0.0.1:7890" ALL_PROXY="http://127.0.0.1:7890" NO_PROXY="*" \
+  /bin/bash "$T/repo/verify.sh" > "$T/out" 2> "$T/err"
+RC=$?; cat "$T/out" "$T/err" > "$T/all"
+chk "inherited HTTPS_PROXY/ALL_PROXY/NO_PROXY cannot mask an IP leak (--noproxy enforced)" rc_is 1
+chk "IP leak still detected under inherited proxy env" out_has "IP leak detected"
+chk "gateway trace forces --noproxy '' alongside -x" log_has "--noproxy${L}''${L}-x"
+chk "direct baseline trace forces --noproxy '*'" log_has "--noproxy${L}\\*"
 rm -f "$T/sim/curl_trace_leak"
 # 2b. switch-to-ethernet.sh rejects non-wired default route and out-of-subnet host/guest IPs
 echo en1 > "$T/sim/default_if"

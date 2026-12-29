@@ -339,16 +339,19 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q curl "$@"   # a plain request: it reads
-url=; proxy=; stdin_cfg=0; out_file=
+url=; proxy=; noproxy=${NO_PROXY:-${no_proxy:-}}; stdin_cfg=0; out_file=
 while (( $# )); do
   case $1 in
-    --proxy) proxy=$2; shift ;;
+    -x | --proxy) proxy=$2; shift ;;
+    --noproxy) noproxy=$2; shift ;;
     -K) [[ ${2:-} == - ]] && stdin_cfg=1; shift ;;
     -o) out_file=$2; shift ;;
     http*) url=$1 ;;
   esac
   shift
 done
+[[ -n $proxy ]] || proxy=${HTTPS_PROXY:-${https_proxy:-${ALL_PROXY:-${all_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}}}
+[[ $noproxy == '*' ]] && proxy=
 if (( stdin_cfg )); then
   cat >/dev/null
   write_sub() { if [[ -n $out_file && $out_file != /dev/null ]]; then cat > "$out_file"; else cat; fi; }
@@ -375,7 +378,7 @@ case $url in
   *cdn-cgi/trace*)
     if [[ -n $proxy ]]; then
       if _s curl_trace_gw_empty; then exit 7; fi
-      if _s curl_trace_leak; then printf 'ip=198.51.100.5\nloc=CN\n'; exit 0; fi
+      if [[ $proxy != *127.0.0.1* ]] && _s curl_trace_leak; then printf 'ip=198.51.100.5\nloc=CN\n'; exit 0; fi
       printf 'ip=203.0.113.10\nloc=US\n'
     else
       if _s curl_trace_direct_empty; then exit 7; fi
