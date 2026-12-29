@@ -154,16 +154,22 @@ else
   if [[ $code == 204 ]]; then pass "the internet works through the gateway's exit node"
   else fail "no internet through the gateway's exit node (HTTP ${code}): pick another country with ./nodes.sh"; fi
 
-  # Zero IP leak check via Cloudflare trace (requires complete gateway and direct baseline traces)
-  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --noproxy '' -x "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  # Zero IP leak check via Cloudflare IPv4 trace (requires complete gateway and direct baseline traces;
+  # direct probe tries www.cloudflare.com first because direct 1.1.1.1:443 is blackholed on CN ISPs,
+  # and forces -4 on both probes so an IPv6 direct answer can never mask an IPv4 leak)
+  gw_trace=$(curl -4 -s --connect-timeout 5 --max-time 10 --noproxy '' -x "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
   gw_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$gw_trace")
   gw_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$gw_trace")
-  dir_trace=$(curl -s --connect-timeout 4 --max-time 8 --noproxy '*' https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
-  dir_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$dir_trace")
-  dir_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$dir_trace")
-  if [[ -z $gw_ip || -z $gw_loc || ! $gw_ip =~ ^[0-9A-Fa-f:.]+$ ]]; then
+  dir_ip= dir_loc=
+  for trace_url in https://www.cloudflare.com/cdn-cgi/trace https://1.1.1.1/cdn-cgi/trace; do
+    dir_trace=$(curl -4 -s --connect-timeout 4 --max-time 8 --noproxy '*' "$trace_url" 2>/dev/null || true)
+    dir_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$dir_trace")
+    dir_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$dir_trace")
+    is_ipv4 "${dir_ip:-}" && [[ -n $dir_loc ]] && break
+  done
+  if ! is_ipv4 "${gw_ip:-}" || [[ -z $gw_loc ]]; then
     fail "cannot confirm zero IP leak: gateway trace was empty or incomplete"
-  elif [[ -z $dir_ip || -z $dir_loc || ! $dir_ip =~ ^[0-9A-Fa-f:.]+$ ]]; then
+  elif ! is_ipv4 "${dir_ip:-}" || [[ -z $dir_loc ]]; then
     fail "cannot confirm zero IP leak: direct baseline trace was empty or incomplete"
   elif [[ $gw_ip == "$dir_ip" ]]; then
     fail "IP leak detected: gateway exit IP matches direct Mac IP ($gw_ip)"
