@@ -339,9 +339,10 @@ EOF
 #!/bin/bash
 source "$T/stub-lib.sh"
 _q curl "$@"   # a plain request: it reads
-url=; proxy=; noproxy=${NO_PROXY:-${no_proxy:-}}; stdin_cfg=0; out_file=
+url=; proxy=; noproxy=${NO_PROXY:-${no_proxy:-}}; ipv4_only=0; stdin_cfg=0; out_file=
 while (( $# )); do
   case $1 in
+    -4) ipv4_only=1 ;;
     -x | --proxy) proxy=$2; shift ;;
     --noproxy) noproxy=$2; shift ;;
     -K) [[ ${2:-} == - ]] && stdin_cfg=1; shift ;;
@@ -383,6 +384,9 @@ case $url in
     else
       if _s curl_trace_direct_empty; then exit 7; fi
       if _s curl_trace_direct_partial; then printf 'ip=\n'; exit 0; fi
+      if _s curl_direct_1111_blocked && [[ $url == *1.1.1.1* ]]; then exit 28; fi
+      if _s curl_direct_www_fails && [[ $url == *www.cloudflare.com* ]]; then exit 6; fi
+      if (( ! ipv4_only )) && _s curl_direct_default_v6; then printf 'ip=2001:db8::5\nloc=CN\n'; exit 0; fi
       printf 'ip=198.51.100.5\nloc=CN\n'
     fi
     exit 0 ;;

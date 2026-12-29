@@ -999,6 +999,17 @@ chk "IP leak still detected under inherited proxy env" out_has "IP leak detected
 chk "gateway trace forces --noproxy '' alongside -x" log_has "--noproxy${L}''${L}-x"
 chk "direct baseline trace forces --noproxy '*'" log_has "--noproxy${L}\\*"
 rm -f "$T/sim/curl_trace_leak"
+: > "$T/sim/curl_direct_1111_blocked"; : > "$T/sim/curl_direct_default_v6"
+kit verify.sh
+chk "CN ISP with direct 1.1.1.1 blocked and dual-stack v6 succeeds via -4 www.cloudflare.com" rc_is 0
+: > "$T/sim/curl_trace_leak"
+kit verify.sh
+chk "CN ISP IPv4 leak is still caught even when dual-stack host defaults to IPv6 (-4 enforced)" rc_is 1
+rm -f "$T/sim/curl_trace_leak" "$T/sim/curl_direct_1111_blocked" "$T/sim/curl_direct_default_v6"
+: > "$T/sim/curl_direct_www_fails"
+kit verify.sh
+chk "direct trace falls back cleanly to 1.1.1.1 when www.cloudflare.com DNS fails" rc_is 0
+rm -f "$T/sim/curl_direct_www_fails"
 # 2b. switch-to-ethernet.sh rejects non-wired default route and out-of-subnet host/guest IPs
 echo en1 > "$T/sim/default_if"
 before=$(mut_size)
