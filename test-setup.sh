@@ -404,6 +404,15 @@ PY
 chk "no proxy-group uses type fallback (glues to a slow node until hard death)" test "$(yaml_get 'all(g["type"] != "fallback" for g in d["proxy-groups"])' "$(r guest/mihomo-config.yaml)")" = True
 chk "every auto group is url-test with tight bounds (interval<=180, tolerance<=80, timeout<=3000)" test "$(yaml_get 'all(g["type"]=="url-test" and g.get("interval",9999)<=180 and g.get("tolerance",9999)<=80 and g.get("timeout",9999)<=3000 for g in d["proxy-groups"] if g["name"]=="Auto-Fastest" or g["name"].endswith("-Auto") or g["name"].startswith("AI-") and g["name"].endswith("-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
 chk "Auto-Fastest keeps latency fresh before traffic bursts (lazy: false)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="Auto-Fastest"][0].get("lazy")' "$(r guest/mihomo-config.yaml)")" = False
+chk "provider health-check is non-lazy with distinct URL and internal DoH avoids respect-rules EXIT deadlock" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+hc = d["proxy-providers"]["subscription"]["health-check"]
+assert hc["lazy"] is False and hc["url"] != "https://cp.cloudflare.com/generate_204", hc
+assert "global-client-fingerprint" not in d
+assert "AND,((IN-TYPE,INNER),(IP-CIDR,223.5.5.5/32,no-resolve)),DIRECT" in d["rules"]
+assert "AND,((IN-TYPE,INNER),(IP-CIDR,120.53.53.53/32,no-resolve)),DIRECT" in d["rules"]
+PY
 chk "the watchdog gets the same secret" grep -qxF "GW_WATCH_FO_SECRET=$SEC" "$(r guest/gw-watch.env)"
 chk "the firewall settings are the verified ones (the stress lab's, with your addresses)" test "$(body_hash <(sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$(r guest/nftables.conf)"))" = f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
 chk "the firewall holds the home network" grep -qF 'define HOME_LAN    = 192.168.1.0/24' "$(r guest/nftables.conf)"

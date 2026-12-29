@@ -25,7 +25,6 @@ tcp-concurrent: true        # parallel multi-IP Happy Eyeballs dial (avoids 5s d
 unified-delay: true
 keep-alive-idle: 15         # keeps NAT/ISP mappings alive across quiet AI-agent SSE thinking pauses
 keep-alive-interval: 15
-global-client-fingerprint: chrome
 
 profile:
   store-selected: true      # selected country/node survives a mihomo restart
@@ -106,12 +105,13 @@ proxy-providers:
       User-Agent: ["mihomo/1.19.34"]      # ensures providers serve Clash YAML, not V2Ray base64
     health-check:
       enable: true
-      url: https://cp.cloudflare.com/generate_204
-      interval: 300
-      timeout: 5000
-      lazy: true
+      url: http://www.gstatic.com/generate_204
+      interval: 180
+      timeout: 3000
+      lazy: false
     override:
       udp: true             # exit-node UDP (calls, games, WebRTC) needs UDP on every node
+      client-fingerprint: chrome
 
 proxy-groups:
   # Primary exit (starts on Auto-Fastest, never on an info banner or geo-blocked node #1).
@@ -219,7 +219,7 @@ proxy-groups:
   - name: Auto-Fastest
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
@@ -230,7 +230,7 @@ proxy-groups:
   - name: AI-Safe-Auto
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
@@ -256,37 +256,37 @@ proxy-groups:
     type: url-test
     use: [subscription]
     filter: "(?i)(🇺🇸|美国|United.?States|\\bUSA?\\b|Los.?Angeles|San.?Jose|Seattle|Silicon|Dallas|Chicago|New.?York|Miami|Ashburn|Phoenix|Oregon|Virginia)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
     tolerance: 80
     timeout: 3000
-    lazy: true
+    lazy: false
 
   - name: JP-Auto
     type: url-test
     use: [subscription]
     filter: "(?i)(🇯🇵|日本|Japan|\\bJP\\b|Tokyo|Osaka|东京|大阪)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
     tolerance: 80
     timeout: 3000
-    lazy: true
+    lazy: false
 
   - name: EU-Auto
     type: url-test
     use: [subscription]
     filter: "(?i)(🇬🇧|英国|\\bUK\\b|United.?Kingdom|London|伦敦|🇩🇪|德国|Germany|\\bDE\\b|Frankfurt|法兰克福|🇫🇷|法国|France|\\bFR\\b|Paris|巴黎|🇳🇱|荷兰|Netherlands|\\bNL\\b|Amsterdam|阿姆斯特丹|🇪🇺|欧洲|Europe|🇨🇭|瑞士|Switzerland|\\bCH\\b|🇸🇪|瑞典|Sweden|🇫🇮|芬兰|Finland|🇪🇸|西班牙|Spain|🇵🇱|波兰|Poland|🇮🇪|爱尔兰|Ireland)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
     empty-fallback: REJECT
     url: https://cp.cloudflare.com/generate_204
     interval: 180
     tolerance: 80
     timeout: 3000
-    lazy: true
+    lazy: false
 
   - name: TW-Auto
     type: url-test
@@ -359,6 +359,12 @@ rules:
   - IP-CIDR,192.168.0.0/16,REJECT,no-resolve
   - IP-CIDR,100.64.0.0/10,REJECT,no-resolve
   - IP-CIDR,169.254.0.0/16,REJECT,no-resolve
+
+  # 2b. Mihomo's own internal bootstrap/proxy-server DoH (IN-TYPE,INNER only; client traffic
+  #     never matches INNER and still traverses EXIT). Prevents respect-rules deadlock when EXIT dies.
+  - AND,((IN-TYPE,INNER),(IP-CIDR,223.5.5.5/32,no-resolve)),DIRECT
+  - AND,((IN-TYPE,INNER),(IP-CIDR,120.53.53.53/32,no-resolve)),DIRECT
+  - AND,((IN-TYPE,INNER),(IP-CIDR,119.29.29.29/32,no-resolve)),DIRECT
 
 # OVERLAY:RULES_TOP
 
