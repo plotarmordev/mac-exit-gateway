@@ -43,11 +43,35 @@ case \$(cat $TMP/TS) in
   *) echo '{"BackendState": "Stopped"}' ;;
 esac
 EOF
-printf '#!/bin/sh\necho "en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500"\n[ "$(cat %s/LINK)" = up ] && printf "\\tstatus: active\\n" || printf "\\tstatus: inactive\\n"\n' "$TMP" > "$TMP/bin/ifconfig"
+cat > "$TMP/bin/ifconfig" <<EOF
+#!/bin/sh
+echo "en0: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500"
+if [ "\$(cat $TMP/LINK 2>/dev/null)" = up ]; then
+  printf "\tstatus: active\n"
+  hip=\$(cat $TMP/HOST_IP 2>/dev/null)
+  [ -n "\$hip" ] && printf "\tinet %s netmask 0xffffff00\n" "\$hip"
+else
+  printf "\tstatus: inactive\n"
+fi
+EOF
+cat > "$TMP/bin/route" <<EOF
+#!/bin/sh
+rif=\$(cat $TMP/ROUTE_IF 2>/dev/null)
+if [ -n "\$rif" ]; then
+  printf "   interface: %s\n" "\$rif"
+  exit 0
+fi
+exit 1
+EOF
+cat > "$TMP/bin/sysctl" <<EOF
+#!/bin/sh
+bsec=\$(cat $TMP/BOOT_SEC 2>/dev/null || echo 0)
+printf "{ sec = %s, usec = 0 }\n" "\$bsec"
+EOF
 chmod +x "$TMP/bin/"*
 
 set_planes() { echo "$1" > "$TMP/T"; echo "$2" > "$TMP/L"; echo "$3" > "$TMP/V"; echo "${4:-ok}" > "$TMP/W"; echo "${5:-ok}" > "$TMP/E"; }
-host() { echo "$1" > "$TMP/LINK"; echo "$2" > "$TMP/TS"; }
+host() { echo "$1" > "$TMP/LINK"; echo "$2" > "$TMP/TS"; echo "${3:-192.168.9.5}" > "$TMP/HOST_IP"; echo "${4:-en0}" > "$TMP/ROUTE_IF"; }
 tick() {  # <now> [extra env assignments...]
   local n=$1
   shift
@@ -55,6 +79,7 @@ tick() {  # <now> [extra env assignments...]
   # DRY=1 in the caller's environment adds --dry-run instead
   env ${DRY:+DRY=1} "$@" PATH="$TMP/bin:$PATH" GW_TS_IP=100.64.9.9 GW_LAN_IP=192.168.9.9 GW_SSH=gwadmin@192.168.9.9 \
     GW_LABEL=system/io.lima-vm.daemon.gw STATE_DIR="$TMP/state" NOW=$n TS="$TMP/bin/ts" IFCONFIG="$TMP/bin/ifconfig" \
+    ROUTE="$TMP/bin/route" SYSCTL="$TMP/bin/sysctl" \
     CURL="$TMP/bin/curl" NC="$TMP/bin/nc" SSH="$TMP/bin/ssh" LAUNCHCTL="$TMP/bin/launchctl" "$C" ${DRY:+--dry-run}
 }
 check() { if [[ $2 == *"$3"* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL $1: wanted '$3' in: $2"; fi; }
@@ -62,7 +87,7 @@ check_not() { if [[ $2 != *"$3"* ]]; then pass=$((pass + 1)); else fail=$((fail 
 calls() { cat "$TMP/calls" 2>/dev/null; }
 ts_calls() { grep -c '^tailscale' "$TMP/calls" 2>/dev/null || true; }
 stage() { cat "$TMP/state/stage" 2>/dev/null || echo 0; }
-reset() { rm -rf "$TMP/state" "$TMP/calls"; host up Running; }
+reset() { rm -rf "$TMP/state" "$TMP/calls"; echo 0 > "$TMP/BOOT_SEC"; host up Running; }
 ISO='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z mac-gw-canary: '
 
 # 1. healthy: one line on the first tick (state change), then silence; no action
@@ -254,6 +279,58 @@ check "dry-run prints the action" "$o" "action=ts-rebind dry_run=true"
 [[ $(cat "$TMP/calls" 2>/dev/null) != *limactl* ]] && ! grep -q '^[^#]*limactl' "$C" && pass=$((pass + 1)) \
   || { fail=$((fail + 1)); echo "FAIL limactl used"; }
 grep -q 'gstatic' "$C" && ! grep -q 'http_ok "\$GW_TS_IP" "\$EXIT_URL"\|http_ok "\$GW_TS_IP" "\$CANARY_URL"' "$C" && { fail=$((fail + 1)); echo "FAIL external URL used for T"; } || pass=$((pass + 1))
+
+# 13. P1.2: broken -> good -> broken resets streak on EVERY healthy interval, even when `last` already matches
+reset; set_planes bad bad bad
+tick 12000 >/dev/null; tick 12010 >/dev/null
+set_planes ok ok ok
+tick 12020 >/dev/null
+set_planes bad bad bad
+o=$(tick 12030; tick 12040)
+check_not "broken->good->broken vstreak reset prevents premature VM restart" "$o" "action=vm-restart"
+o=$(tick 12050)
+check "3rd consecutive post-recovery bad tick restarts VM" "$o" "action=vm-restart ok=true"
+# Same healthy `last` status already recorded on disk, with non-zero stale streaks seeded:
+reset; set_planes ok ok ok
+tick 12100 >/dev/null
+echo 2 > "$TMP/state/vstreak"; echo 2 > "$TMP/state/tsstreak"; echo 2 > "$TMP/state/stage"
+o=$(tick 12110)
+[[ -z $o ]] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL unchanged healthy tick should stay silent: $o"; }
+[[ $(cat "$TMP/state/vstreak") == 0 && $(cat "$TMP/state/tsstreak") == 0 && $(stage) == 0 ]] \
+  && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL healthy tick did not clear streaks when last matched"; }
+set_planes bad bad bad
+o=$(tick 12120; tick 12130)
+check_not "stale streak with matching last was cleared before next broken burst" "$o" "action=vm-restart"
+
+# 14. P1.2: 90s cold-boot grace window skips destructive VM restarts and holds vstreak at 0
+reset; echo 13000 > "$TMP/BOOT_SEC"; set_planes bad bad bad
+o=$(tick 13010; tick 13020; tick 13030; tick 13050; tick 13089)
+check "cold-boot grace window logged" "$o" "reason=boot-grace"
+check_not "cold-boot grace window skips VM restart across 5 bad ticks" "$o" "action=vm-restart"
+[[ $(cat "$TMP/state/vstreak") == 0 ]] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL vstreak accumulated during boot grace"; }
+o=$(tick 13090; tick 13100)
+check_not "post-grace requires a fresh 3-tick streak" "$o" "action=vm-restart"
+o=$(tick 13110)
+check "3rd tick after 90s boot grace restarts dead VM" "$o" "action=vm-restart ok=true"
+# Stage-2 and sshd-down VM restarts are also held during boot grace:
+reset; echo 13500 > "$TMP/BOOT_SEC"; set_planes bad ok bad
+o=$(tick 13510; tick 13520; tick 13530)
+check "sshd-down vm-restart skipped during boot grace" "$o" "reason=boot-grace"
+check_not "no kickstart during sshd-down boot grace" "$(calls)" "kickstart"
+
+# 15. P1.2: host IPv4 address + active default route required before counting any VM failure
+reset; set_planes bad bad bad; : > "$TMP/HOST_IP"
+o=$(tick 14000; tick 14010; tick 14020; tick 14030)
+check "missing host DHCP IP refuses to blame gateway" "$o" "host-net-not-ready"
+check_not "missing host DHCP IP never restarts VM" "$o" "action=vm-restart"
+reset; set_planes bad bad bad; echo 169.254.78.2 > "$TMP/HOST_IP"
+o=$(tick 14100; tick 14110; tick 14120; tick 14130)
+check "link-local 169.254.x.x host IP refuses to blame gateway" "$o" "host-net-not-ready"
+check_not "link-local host IP never restarts VM" "$o" "action=vm-restart"
+reset; set_planes bad bad bad; host up Running 192.168.9.5 en1
+o=$(tick 14200; tick 14210; tick 14220; tick 14230)
+check "default route on en1 instead of en0 refuses to blame gateway" "$o" "host-net-not-ready"
+check_not "wrong host default route never restarts VM" "$o" "action=vm-restart"
 
 echo "mac-gw-canary tests: $pass passed, $fail failed"
 (( fail == 0 ))

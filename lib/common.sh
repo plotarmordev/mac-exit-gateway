@@ -46,7 +46,7 @@ PLACEHOLDER_LAN_IP=192.0.2.1
 
 # The keys .env can hold. SUBSCRIPTION_URL, HOME_LAN and STAGE are the answers to the three
 # questions; the scripts fill in the rest.
-ENV_KEYS=(SUBSCRIPTION_URL HOME_LAN STAGE CONTROLLER_SECRET VM_MAC WIRED_IF WIFI_IF WIRED_SERVICE
+ENV_KEYS=(SUBSCRIPTION_URL HOME_LAN STAGE SWITCH_STATE CONTROLLER_SECRET VM_MAC WIRED_IF WIFI_IF WIRED_SERVICE
   MINI_TS_IP GW_TS_IP GW_LAN_IP CREATED_VMHOST INSTALLED_SOCKET_VMNET)
 
 # ---- output ---------------------------------------------------------------------------------
@@ -189,6 +189,15 @@ cidr4_range() {
   for (( i = 0; i < n; i++ )); do m=$(( m | 1 << (31 - i) )); done
   first=$(( $(ip_to_int "$ip") & m ))
   echo "$first $(( first | (m ^ 0xFFFFFFFF) ))"
+}
+# ip4_in_cidr <ip> <a.b.c.d/n>: true when <ip> is a usable unicast host address inside <cidr>.
+ip4_in_cidr() {
+  local ip=${1:-} cidr=${2:-} a z v
+  is_ipv4 "$ip" && [[ $ip != 127.* && $ip != 0.* && $ip != 169.254.* ]] || return 1
+  cidr4_network "$cidr" >/dev/null 2>&1 || return 1
+  read -r a z <<< "$(cidr4_range "$cidr")"
+  v=$(ip_to_int "$ip")
+  (( v > a && v < z ))
 }
 # Ranges this kit itself uses (Lima's two networks, mihomo's fake-IP range, the canary links,
 # the tailnet): a home LAN must not overlap any of them.
@@ -369,6 +378,17 @@ hw_service() {
     $1=="Device:" && $2==dev { print port; exit }'
 }
 link_active() { [[ $(ifconfig "$1" 2>/dev/null | awk '$1=="status:" {print $2; exit}') == active ]]; }
+iface_ipv4() { ifconfig "$1" 2>/dev/null | awk '$1=="inet" && $2 !~ /^(127\.|169\.254\.|0\.)/ {print $2; exit}'; }
+default_route_if() {
+  local iface route_out net_out
+  route_out=$(route -n get default 2>/dev/null || true)
+  iface=$(awk '$1=="interface:" && !s {s=$2} END{print s}' <<< "$route_out")
+  if [[ -z $iface ]]; then
+    net_out=$(netstat -rn -f inet 2>/dev/null || true)
+    iface=$(awk '$1=="default" && $3 !~ /I/ && !s {s=$NF} END{print s}' <<< "$net_out")
+  fi
+  printf '%s' "$iface"
+}
 
 # ---- JSON -----------------------------------------------------------------------------------
 # json <expression>: evaluates a Python expression on the JSON read from stdin (`d` is the

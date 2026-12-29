@@ -409,12 +409,13 @@ fi
 if [[ $ENV_STAGE == wired-ethernet ]] && is_tailnet_ip "$ENV_GW_TS_IP"; then
   for (( i = 0; i < 30; i++ )); do
     ENV_GW_LAN_IP=$(vm_lan_ip)
-    is_ipv4 "$ENV_GW_LAN_IP" && break
+    ip4_in_cidr "$ENV_GW_LAN_IP" "$ENV_HOME_LAN" && break
     sleep 2
   done
-  is_ipv4 "$ENV_GW_LAN_IP" || die "The VM got no address on the home LAN. Is the Ethernet cable plugged in? Run setup.sh again."
+  ip4_in_cidr "$ENV_GW_LAN_IP" "$ENV_HOME_LAN" || die "The VM got no valid address on $ENV_HOME_LAN (got: ${ENV_GW_LAN_IP:-none}). Is the Ethernet cable plugged into the right router? Run setup.sh again."
   ok "The gateway's home-LAN address: $ENV_GW_LAN_IP"
 fi
+ENV_SWITCH_STATE=
 env_save
 render_all
 

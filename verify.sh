@@ -154,17 +154,21 @@ else
   if [[ $code == 204 ]]; then pass "the internet works through the gateway's exit node"
   else fail "no internet through the gateway's exit node (HTTP ${code}): pick another country with ./nodes.sh"; fi
 
-  # Zero IP leak check via Cloudflare trace (only fails on real leak or blocked region)
-  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --proxy "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
-  gw_ip=$(printf '%s\n' "$gw_trace" | sed -n 's/^ip=//p' | head -1)
-  gw_loc=$(printf '%s\n' "$gw_trace" | sed -n 's/^loc=//p' | head -1)
-  if [[ -n $gw_ip && -n $gw_loc ]]; then
-    dir_ip=$(curl -s --connect-timeout 4 --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | head -1 || true)
-    if [[ -n $dir_ip && $gw_ip == "$dir_ip" ]]; then
-      fail "IP leak detected: gateway exit IP matches direct Mac IP ($gw_ip)"
-    else
-      pass "zero IP leak confirmed (egress country: $gw_loc)"
-    fi
+  # Zero IP leak check via Cloudflare trace (requires complete gateway and direct baseline traces)
+  gw_trace=$(curl -s --connect-timeout 5 --max-time 10 --noproxy '' -x "http://$proxy:7890" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  gw_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$gw_trace")
+  gw_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$gw_trace")
+  dir_trace=$(curl -s --connect-timeout 4 --max-time 8 --noproxy '*' https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+  dir_ip=$(awk -F= '$1=="ip" && !s {s=$2} END{print s}' <<< "$dir_trace")
+  dir_loc=$(awk -F= '$1=="loc" && !s {s=$2} END{print s}' <<< "$dir_trace")
+  if [[ -z $gw_ip || -z $gw_loc || ! $gw_ip =~ ^[0-9A-Fa-f:.]+$ ]]; then
+    fail "cannot confirm zero IP leak: gateway trace was empty or incomplete"
+  elif [[ -z $dir_ip || -z $dir_loc || ! $dir_ip =~ ^[0-9A-Fa-f:.]+$ ]]; then
+    fail "cannot confirm zero IP leak: direct baseline trace was empty or incomplete"
+  elif [[ $gw_ip == "$dir_ip" ]]; then
+    fail "IP leak detected: gateway exit IP matches direct Mac IP ($gw_ip)"
+  else
+    pass "zero IP leak confirmed (egress country: $gw_loc)"
   fi
 
   # Non-destructive AI agent geo-block probes (zero auth, zero token spend)

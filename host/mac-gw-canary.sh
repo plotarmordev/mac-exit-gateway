@@ -36,8 +36,9 @@
 #          GW_SSH=gwadmin@<lan-ip>  GW_LABEL=system/io.lima-vm.daemon.gw
 #          (root's known_hosts holds the gateway's host key under the name exit-gateway, not its address)
 #          CANARY_URL=http://198.19.254.254:7/canary  EXIT_URL=http://www.gstatic.com/generate_204
-#          GW_EXIT_CHECK=0|1  GW_TIMEOUT=4  SSH_DEADLINE=20  HOST_IF=en0  STREAK=3  STATE_DIR=/var/db/mac-gw-canary
-#   test seams: CURL SSH NC LAUNCHCTL NOW TS IFCONFIG
+#          GW_EXIT_CHECK=0|1  GW_TIMEOUT=4  SSH_DEADLINE=20  HOST_IF=en0  STREAK=3  BOOT_GRACE=90
+#          STATE_DIR=/var/db/mac-gw-canary
+#   test seams: CURL SSH NC LAUNCHCTL NOW BOOT_TIME TS IFCONFIG ROUTE SYSCTL
 set -euo pipefail
 
 DRY=0
@@ -54,6 +55,8 @@ GW_TIMEOUT=${GW_TIMEOUT:-4}
 HOST_IF=${HOST_IF:-en0}
 STATE_DIR=${STATE_DIR:-/var/db/mac-gw-canary}
 STREAK=${STREAK:-3}
+BOOT_GRACE=${BOOT_GRACE:-90}
+BOOT_TIME=${BOOT_TIME:-}
 CD_TS_RESTART=900
 CD_VM=300
 SSH_DEADLINE=${SSH_DEADLINE:-20}   # hard limit on one ssh call; ConnectTimeout does not bound the remote command
@@ -63,6 +66,8 @@ NC=${NC:-nc}
 LAUNCHCTL=${LAUNCHCTL:-launchctl}
 TS=${TS:-tailscale}
 IFCONFIG=${IFCONFIG:-ifconfig}
+ROUTE=${ROUTE:-route}
+SYSCTL=${SYSCTL:-sysctl}
 now=${NOW:-$(date +%s)}
 
 say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) mac-gw-canary: $*"; }
@@ -153,14 +158,55 @@ snapshot() {  # both ends of the tunnel, before the first heal of a ladder: the 
   return 0
 }
 
-# --- the host itself first: no link, no judgement.
+# --- boot-aware state & cold-start grace window (skip destructive VM restarts during first 90s of host uptime).
+boot_sec=$BOOT_TIME
+if [[ -z $boot_sec ]]; then
+  boot_raw=$($SYSCTL -n kern.boottime 2>/dev/null || true)
+  boot_sec=$(awk 'match($0, /sec[[:space:]]*=[[:space:]]*[0-9]+/) { s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); out = s } END { print out }' <<< "$boot_raw")
+fi
+in_boot_grace=0
+uptime_s=
+if [[ $boot_sec =~ ^[0-9]+$ ]]; then
+  if [[ -f $STATE_DIR/boot_sec && $(get boot_sec) != "$boot_sec" ]]; then
+    reset_ladder
+    put last_vm 0
+    put last_ts_restart 0
+    put last "boot"
+  fi
+  (( DRY )) || put boot_sec "$boot_sec"
+  if (( now >= boot_sec )); then
+    uptime_s=$(( now - boot_sec ))
+    (( uptime_s < BOOT_GRACE )) && in_boot_grace=1
+  elif (( boot_sec - now <= 300 )); then
+    uptime_s=0
+    (( BOOT_GRACE > 0 )) && in_boot_grace=1
+  fi
+fi
+
+# --- the host itself first: no link, address, or route -> no judgement.
 # (awk never exits early: with pipefail a writer killed by SIGPIPE would fail the whole line)
-link=$($IFCONFIG "$HOST_IF" 2>/dev/null | awk '$1=="status:" && !s {s=$2} END{print s}')
+if_out=$($IFCONFIG "$HOST_IF" 2>/dev/null || true)
+link=$(awk '$1=="status:" && !s {s=$2} END{print s}' <<< "$if_out")
 link=${link:-absent}
 if [[ $link != active ]]; then
   say "host-link-down if=$HOST_IF status=$link (router, switch or cable): not the gateway's fault, nothing done"
   reset_ladder
   put last "host-link-down"
+  exit 0
+fi
+host_ip=$(awk '$1=="inet" && $2 !~ /^(127\.|169\.254\.|0\.)/ && !ip {ip=$2} END{print ip}' <<< "$if_out")
+lan_route_out=$($ROUTE -n get "$GW_LAN_IP" 2>/dev/null || true)
+lan_if=$(awk '$1=="interface:" && !s {s=$2} END{print s}' <<< "$lan_route_out")
+if (( GW_EXIT_CHECK )); then
+  route_if=$lan_if
+else
+  def_route_out=$($ROUTE -n get default 2>/dev/null || true)
+  route_if=$(awk '$1=="interface:" && !s {s=$2} END{print s}' <<< "$def_route_out")
+fi
+if ! valid4 "${host_ip:-}" || [[ $route_if != "$HOST_IF" || $lan_if != "$HOST_IF" ]]; then
+  say "host-net-not-ready if=$HOST_IF ip=${host_ip:-none} default_if=${route_if:-none} lan_if=${lan_if:-none} (waiting for host DHCP/route): not the gateway's fault, nothing done"
+  reset_ladder
+  put last "host-net-not-ready"
   exit 0
 fi
 host_ts=down
@@ -209,9 +255,9 @@ fi
 status="T=$t L=$l V=$v E=$e"
 
 if [[ $v == ok && $l == ok && $t != bad && $e != bad ]]; then
+  reset_ladder
   if [[ $(get last) != "$status" ]]; then
     say "$status healthy"
-    reset_ladder
     put last "$status"
   fi
   exit 0
@@ -219,6 +265,12 @@ fi
 say "$status tsstreak=$(get tsstreak) stage=$(get stage) vstreak=$(get vstreak) host_tailscaled=$host_ts"
 
 if [[ $v == bad && $l == bad && $t != ok ]]; then
+  if (( in_boot_grace )); then
+    reset_ladder
+    say "action=none reason=boot-grace (uptime=${uptime_s}s < ${BOOT_GRACE}s: waiting for boot/DHCP)"
+    put last "$status"
+    exit 0
+  fi
   put vstreak $(( $(get vstreak) + 1 ))
   if (( $(get vstreak) >= STREAK )); then
     put vstreak 0
@@ -232,6 +284,7 @@ if [[ $v == bad && $l == bad && $t != ok ]]; then
   put last "$status"
   exit 0
 fi
+put vstreak 0
 if [[ $v == bad ]]; then
   # The proxy answers on the gateway's LAN address, so the VM is alive: only SSH to it is down
   # (sshd stopped, or too slow for a 2 s connect). Restarting would cut a working gateway
@@ -239,12 +292,13 @@ if [[ $v == bad ]]; then
   say "action=none reason=vm-alive-ssh-down (the proxy answers on the gateway's LAN address)"
   # Nothing else is wrong when the tailnet path answers: this tick is done. With the tailnet
   # path wedged, the ladder below runs and stops at its first SSH step.
-  if [[ $t != bad ]]; then
+  if [[ $t != bad && $e != bad ]]; then
+    put tsstreak 0
+    put stage 0
     put last "$status"
     exit 0
   fi
 fi
-put vstreak 0
 
 if [[ $l == bad ]]; then
   # mihomo (or the canary target behind it) is down on the LAN path as well: not a tailscaled
@@ -285,12 +339,16 @@ put tsstreak 0
 case $(get stage) in
   0)
     if [[ $v == bad ]]; then
-      say "sshd-down-skip-ssh: tailnet wedged while sshd is unreachable, escalating directly to vm-restart"
-      if (( now - $(get last_vm) >= CD_VM )); then
-        act vm-restart "$LAUNCHCTL" kickstart -k "$GW_LABEL"
-        step last_vm "$now"
+      if (( in_boot_grace )); then
+        say "action=none reason=boot-grace (uptime=${uptime_s}s < ${BOOT_GRACE}s: skipping sshd-down vm-restart)"
       else
-        say "action=none reason=vm-restart-cooldown"
+        say "sshd-down-skip-ssh: tailnet wedged while sshd is unreachable, escalating directly to vm-restart"
+        if (( now - $(get last_vm) >= CD_VM )); then
+          act vm-restart "$LAUNCHCTL" kickstart -k "$GW_LABEL"
+          step last_vm "$now"
+        else
+          say "action=none reason=vm-restart-cooldown"
+        fi
       fi
       step stage 0
     else
@@ -314,17 +372,20 @@ case $(get stage) in
       say "action=none reason=ts-restart-cooldown"
     fi ;;
   *)
+    if (( in_boot_grace )); then
+      say "action=none reason=boot-grace (uptime=${uptime_s}s < ${BOOT_GRACE}s: skipping stage-2 vm-restart)"
     # An expired key or a signed-out gateway: a restart cannot help, it would only cut the working
     # LAN proxy every 15 minutes. (Any user may read tailscaled's state, so no sudo and no sudoers line.)
-    if [[ $(ssh_gw tailscale status --json --peers=false || true) =~ \"BackendState\":\ *\"NeedsLogin\" ]]; then
+    elif [[ $(ssh_gw tailscale status --json --peers=false || true) =~ \"BackendState\":\ *\"NeedsLogin\" ]]; then
       say "action=none reason=gateway-needs-login (run ./setup.sh on this Mac to sign exit-gateway in again)"
+      step stage 0
     elif (( now - $(get last_vm) >= CD_VM )); then
       act vm-restart "$LAUNCHCTL" kickstart -k "$GW_LABEL"
       step last_vm "$now"
+      step stage 0
     else
       say "action=none reason=vm-restart-cooldown"
-    fi
-    # done (or refused): the ladder starts over at rebind
-    step stage 0 ;;
+      step stage 0
+    fi ;;
 esac
 put last "$status"
