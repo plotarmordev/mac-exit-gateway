@@ -133,6 +133,9 @@ case ${1:-} in
     if [[ $dst == gw:/var/tmp/meg/mihomo-config.yaml ]]; then
       [[ $src == /Users/vmhost/meg-staging/mihomo-config.yaml && -f $SIM/meg-staging-sub ]] || { echo "limactl stub: missing staged sub config: $src" >&2; exit 96; }
       cp "$SIM/meg-staging-sub" "$SIM/staged-sub.yaml"
+    elif [[ $dst == gw:/var/tmp/meg/gw-ctl ]]; then
+      [[ $src == /Users/vmhost/meg-staging/gw-ctl && -f $SIM/meg-staging-gwctl ]] || { echo "limactl stub: missing staged gw-ctl: $src" >&2; exit 96; }
+      cp "$SIM/meg-staging-gwctl" "$SIM/staged-gwctl"
     else
       [[ $dst == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: $dst" >&2; exit 97; }
       # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
@@ -150,7 +153,7 @@ case ${1:-} in
     cmd=${1:-} a2=${2:-} a3=${3:-}
     case "$cmd $a2" in
       "true ") ;;
-      "install -d" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
+      "install -d" | "install -o" | "rm -rf" | "systemctl stop") _m vm "$@" ;;
       "systemctl start")
         _m vm "$@"
         if _s gw_watch_start_fails && [[ $a3 == gw-watch.service ]]; then exit 1; fi ;;
@@ -210,7 +213,7 @@ case ${1:-} in
       "gw-ctl groups")
         printf '{"AI-Claude":{"count":6,"leak":false,"now":"AI-Claude-Auto"},"AI-Google":{"count":5,"leak":false,"now":"AI-Google-Auto"},"AI-OpenAI":{"count":6,"leak":false,"now":"AI-OpenAI-Auto"},"AI-Safe-Auto":{"count":10,"leak":false,"now":"US-01"},"Auto-Fastest":{"count":12,"leak":false,"now":"US-01"},"EXIT":{"count":10,"leak":false,"now":"Auto-Fastest"},"JP-Auto":{"count":3,"leak":false,"now":"JP-01"},"US-Auto":{"count":4,"leak":false,"now":"US-01"}}\n' ;;
       "gw-ctl refresh") _m vm "$@"; echo 12 ;;
-      "gw-ctl apply-sub")
+      "gw-ctl apply-sub" | "gw-ctl apply-config")
         _m vm "$@"
         [[ -s $SIM/staged-sub.yaml ]] || { echo "limactl stub: staged sub missing" >&2; exit 94; }
         echo applied ;;
@@ -393,6 +396,7 @@ case $url in
   *api.anthropic.com*) code=$(cat "$SIM/curl_ant" 2>/dev/null || echo 401) ;;
   *api.openai.com*) code=$(cat "$SIM/curl_oai" 2>/dev/null || echo 401) ;;
   *generativelanguage.googleapis.com*) code=$(cat "$SIM/curl_ggl" 2>/dev/null || echo 200) ;;
+  *notebooklm.google.com*) cat "$SIM/curl_ggl_geo" 2>/dev/null || echo "301 https://notebook.google.com/"; exit 0 ;;
   *api.github.com*) code=$(cat "$SIM/curl_gh" 2>/dev/null || echo 200) ;;
   *gstatic*) code=$(cat "$SIM/curl_inet" 2>/dev/null || echo 204) ;;
   *) code=$(cat "$SIM/curl_lan" 2>/dev/null || echo 204) ;;
@@ -603,6 +607,7 @@ case $dst in
   /Users/vmhost/.lima/gw/lima.yaml) if [[ $src == */lima.yaml.before-switch ]]; then cp "$SIM/lima.yaml.before-switch" "$SIM/lima.yaml"; else cp "$src" "$SIM/lima.yaml"; fi ;;   # new, or the old one back
   /Users/vmhost/exit-gateway.yaml) cp "$src" "$SIM/exit-gateway.yaml" ;;
   /Users/vmhost/meg-staging/mihomo-config.yaml) cp "$src" "$SIM/meg-staging-sub" ;;
+  /Users/vmhost/meg-staging/gw-ctl) cp "$src" "$SIM/meg-staging-gwctl" ;;
   /Library/LaunchDaemons/*) mkdir -p "$SIM/plists"; cp "$src" "$SIM/plists/${dst##*/}" ;;
 esac
 exit 0
