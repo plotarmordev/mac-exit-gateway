@@ -4,6 +4,7 @@
 #   ./nodes.sh country <US|JP|EU|TW|SG|KR|HK>   switch EXIT directly to a country group
 #   ./nodes.sh auto                     switch EXIT back to Auto-Fastest
 #   ./nodes.sh status                   show active EXIT + AI groups and node counts per country
+#   ./nodes.sh reload                   re-render mihomo-config.yaml (+ overlay) and apply (no VM reboot)
 #   ./nodes.sh set-sub                  replace subscription URL (2-second hot swap, no VM reboot)
 #   ./nodes.sh dashboard                open a loopback-only tunnel to Mihomo's controller (:9090)
 #   ./nodes.sh --list                   list choices in EXIT (or --group <GROUP>)
@@ -21,8 +22,8 @@ while (( $# )); do
     --refresh) REFRESH=1 ;;
     --group) GROUP=${2:-}; [[ -n $GROUP ]] || die "--group needs a group name"; shift ;;
     country) SUBCMD=country; ARG=${2:-}; [[ -n $ARG ]] || die "usage: ./nodes.sh country <US|JP|EU|TW|SG|KR|HK>"; shift ;;
-    auto | status | set-sub | dashboard) SUBCMD=$1 ;;
-    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    auto | status | reload | set-sub | dashboard) SUBCMD=$1 ;;
+    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
   shift
@@ -34,6 +35,7 @@ if (( DRY )); then
     country) say "Would switch country with:  limactl shell $VM sudo gw-ctl country $ARG" ;;
     auto)    say "Would switch to fastest:    limactl shell $VM sudo gw-ctl country auto" ;;
     status)  say "Would read group status:    limactl shell $VM sudo gw-ctl groups" ;;
+    reload)  say "Would re-render mihomo-config.yaml from .env + template/overlay, validate with mihomo -t, and restart gw-mihomo" ;;
     set-sub) say "Would prompt for new link, render mihomo-config.yaml, validate with mihomo -t, and restart gw-mihomo" ;;
     dashboard) say "Would open a local tunnel to 127.0.0.1:9090 inside the VM (never exposed on LAN)" ;;
     *)
@@ -79,6 +81,23 @@ for k in order:
     leak = "  [LEAK!]" if info.get("leak") else ""
     print(f"  {k:<14} now={info.get('now') or '-':<18} nodes={info.get('count', 0)}{leak}")
 PY
+    exit 0 ;;
+  reload)
+    env_load
+    [[ -n ${ENV_HOME_LAN:-} && -n ${ENV_CONTROLLER_SECRET:-} && -n ${ENV_SUBSCRIPTION_URL:-} ]] || die ".env is incomplete: run ./setup.sh first."
+    TS_CLI=$BREW_PREFIX/bin/tailscale
+    render_all
+    say "Applying rendered Mihomo config (validates with mihomo -t, keeps cached provider, restarts only gw-mihomo)..."
+    as_root mkdir -p "$VMHOST_HOME/meg-staging"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
+    applied=1
+    { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
+    as_root rm -rf "$VMHOST_HOME/meg-staging"
+    if (( applied )) && ! gw gw-ctl apply-config /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
+    (( applied )) || die "the rendered Mihomo config was not applied (previous config kept)"
+    n=$(gw gw-ctl wait 45 | tail -1) || warn "mihomo restarted, still loading nodes (check ./verify.sh in a moment)"
+    [[ -n ${n:-} ]] && ok "Mihomo config reloaded and active ($n nodes loaded; zero VM reboot!)"
     exit 0 ;;
   set-sub)
     env_load

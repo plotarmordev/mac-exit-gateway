@@ -362,6 +362,32 @@ chk "every filtered provider group sets empty-fallback: REJECT (zero COMPATIBLE/
 chk "EXIT starts on Auto-Fastest (never banner node #1)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="EXIT"][0]["proxies"][0]' "$(r guest/mihomo-config.yaml)")" = Auto-Fastest
 chk "AI-Claude, AI-OpenAI, and AI-Google (no-SG) routing groups exist" test "$(yaml_get 'all(n in {g["name"] for g in d["proxy-groups"]} for n in ("AI-Claude","AI-OpenAI","AI-Google","AI-Safe-NoSG","US-Auto","JP-Auto","EU-Auto","TW-Auto","SG-Auto","HK-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
 chk "AI-Google excludes SG nodes" test "$(yaml_get '"SG" in [g for g in d["proxy-groups"] if g["name"]=="AI-Safe-NoSG"][0]["exclude-filter"] and "SG-Auto" not in [g for g in d["proxy-groups"] if g["name"]=="AI-Google-Auto"][0]["proxies"]' "$(r guest/mihomo-config.yaml)")" = True
+chk "Auto-Fastest excludes HK and CN nodes" test "$(yaml_get 'all(t in [g for g in d["proxy-groups"] if g["name"]=="Auto-Fastest"][0]["exclude-filter"] for t in ("HK","CN","香港"))' "$(r guest/mihomo-config.yaml)")" = True
+chk "AI-Google-Auto routes solely via AI-Safe-NoSG and excludes streaming-unlock/CTCU CN-flagged pools" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="AI-Google-Auto"][0]["proxies"]==["AI-Safe-NoSG"] and all(t in [g for g in d["proxy-groups"] if g["name"]=="AI-Safe-NoSG"][0]["exclude-filter"] for t in ("流媒体","CTCU","SG","HK","CN"))' "$(r guest/mihomo-config.yaml)")" = True
+chk "all Google AI, OAuth, cloudcode-pa, aicode, googleapis.com, and google.com surfaces route to AI-Google while gstatic stays on EXIT" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as f:
+    d = yaml.safe_load(f)
+rules = [r.split(",") for r in d["rules"]]
+def match(host):
+    h = host.lower()
+    for r in rules:
+        t = r[0]
+        if t == "DOMAIN" and h == r[1].lower():
+            return r[2]
+        if t == "DOMAIN-SUFFIX" and (h == r[1].lower() or h.endswith("." + r[1].lower())):
+            return r[2]
+        if t == "DOMAIN-KEYWORD" and r[1].lower() in h:
+            return r[2]
+        if t == "MATCH":
+            return r[1]
+    return None
+for h in ("cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com",
+          "jetski-webchannel.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com",
+          "www.googleapis.com", "accounts.google.com", "notebooklm.google.com", "ai.google.dev", "antigravity.google"):
+    assert match(h) == "AI-Google", f"{h} matched {match(h)!r}"
+assert match("www.gstatic.com") == "EXIT", f"www.gstatic.com matched {match('www.gstatic.com')!r}"
+PY
 chk "no proxy-group uses type fallback (glues to a slow node until hard death)" test "$(yaml_get 'all(g["type"] != "fallback" for g in d["proxy-groups"])' "$(r guest/mihomo-config.yaml)")" = True
 chk "every auto group is url-test with tight bounds (interval<=180, tolerance<=80, timeout<=3000)" test "$(yaml_get 'all(g["type"]=="url-test" and g.get("interval",9999)<=180 and g.get("tolerance",9999)<=80 and g.get("timeout",9999)<=3000 for g in d["proxy-groups"] if g["name"]=="Auto-Fastest" or g["name"].endswith("-Auto") or g["name"].startswith("AI-") and g["name"].endswith("-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
 chk "Auto-Fastest keeps latency fresh before traffic bursts (lazy: false)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="Auto-Fastest"][0].get("lazy")' "$(r guest/mihomo-config.yaml)")" = False
@@ -718,6 +744,11 @@ chk "nodes.sh set-sub swaps subscription without VM reboot" rc_is 0
 chk "set-sub copies via scp backend (never GNU rsync)" log_has "limactl${L}--tty=false${L}copy${L}--backend=scp"
 chk "set-sub updated .env" env_has "SUBSCRIPTION_URL=https://new-sub.example.invalid/clash"
 chk "set-sub called gw-ctl apply-sub" log_has "vm${L}gw-ctl${L}apply-sub${L}/var/tmp/meg/mihomo-config.yaml"
+kit nodes.sh reload --dry-run
+chk "nodes.sh reload --dry-run exits 0" rc_is 0
+kit nodes.sh reload
+chk "nodes.sh reload hot-applies rendered mihomo-config.yaml without VM reboot" rc_is 0
+chk "reload called gw-ctl apply-config" log_has "vm${L}gw-ctl${L}apply-config${L}/var/tmp/meg/mihomo-config.yaml"
 rm -f "$T/sim/vm_running"
 kit nodes.sh
 chk "VM off: refused" rc_is 1
@@ -1046,6 +1077,14 @@ kit switch-to-ethernet.sh --yes
 chk "re-running switch-to-ethernet after fixing verification succeeds cleanly" rc_is 0
 chk "clears SWITCH_STATE from .env on clean verification" env_lacks "SWITCH_STATE="
 chk "switches Wi-Fi off only after verification passes" test -f "$T/sim/wifi_off"
+# 2d. verify.sh fails loudly when Google AI node is CN-flagged (notebooklm redirects to location=unsupported despite $discovery HTTP 200)
+echo "302 https://notebooklm.google/?location=unsupported" > "$T/sim/curl_ggl_geo"
+kit verify.sh
+chk "CN-flagged Google node fails verify.sh even when discovery returns 200" rc_is 1
+chk "verify.sh names CN-flagged AI-Google node failure" out_has "Google / Gemini AI geo-blocked or CN-flagged on AI-Google"
+rm -f "$T/sim/curl_ggl_geo"
+kit verify.sh
+chk "clean Google node passes verify.sh" rc_is 0
 
 section "2j. uninstall.sh"
 sandbox hung-logout

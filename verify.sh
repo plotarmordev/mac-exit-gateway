@@ -173,6 +173,8 @@ else
     fail "cannot confirm zero IP leak: direct baseline trace was empty or incomplete"
   elif [[ $gw_ip == "$dir_ip" ]]; then
     fail "IP leak detected: gateway exit IP matches direct Mac IP ($gw_ip)"
+  elif [[ $gw_loc == CN ]]; then
+    fail "gateway exit node egresses from CN ($gw_loc): pick another country with ./nodes.sh"
   else
     pass "zero IP leak confirmed (egress country: $gw_loc)"
   fi
@@ -192,8 +194,14 @@ else
     *) soft "OpenAI / Codex check returned HTTP ${c_oai:-000} (try ./nodes.sh --group AI-OpenAI if Codex fails)" ;;
   esac
   c_ggl=$(ai_code 'https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta')
+  ggl_geo=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --connect-timeout 5 --max-time 12 --proxy "http://$proxy:7890" https://notebooklm.google.com/ 2>/dev/null || true)
   case $c_ggl in
-    200 | 301 | 302) pass "Google / Gemini API reachable and not geo-blocked (HTTP $c_ggl)" ;;
+    200 | 301 | 302)
+      if [[ $ggl_geo == *location=unsupported* || $ggl_geo == *sorry/index* || $ggl_geo == 403\ * || $ggl_geo == 451\ * ]]; then
+        fail "Google / Gemini AI geo-blocked or CN-flagged on AI-Google (${ggl_geo%% *}): run ./nodes.sh reload or ./nodes.sh --group AI-Google"
+      else
+        pass "Google / Gemini API reachable and not geo-blocked (HTTP $c_ggl)"
+      fi ;;
     403 | 451) fail "Google / Gemini appears geo-blocked (HTTP $c_ggl): switch AI-Google with ./nodes.sh --group AI-Google" ;;
     *) soft "Google / Gemini check returned HTTP ${c_ggl:-000} (try ./nodes.sh --group AI-Google if Gemini fails)" ;;
   esac

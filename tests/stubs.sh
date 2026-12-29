@@ -210,7 +210,7 @@ case ${1:-} in
       "gw-ctl groups")
         printf '{"AI-Claude":{"count":6,"leak":false,"now":"AI-Claude-Auto"},"AI-Google":{"count":5,"leak":false,"now":"AI-Google-Auto"},"AI-OpenAI":{"count":6,"leak":false,"now":"AI-OpenAI-Auto"},"AI-Safe-Auto":{"count":10,"leak":false,"now":"US-01"},"Auto-Fastest":{"count":12,"leak":false,"now":"US-01"},"EXIT":{"count":10,"leak":false,"now":"Auto-Fastest"},"JP-Auto":{"count":3,"leak":false,"now":"JP-01"},"US-Auto":{"count":4,"leak":false,"now":"US-01"}}\n' ;;
       "gw-ctl refresh") _m vm "$@"; echo 12 ;;
-      "gw-ctl apply-sub")
+      "gw-ctl apply-sub" | "gw-ctl apply-config")
         _m vm "$@"
         [[ -s $SIM/staged-sub.yaml ]] || { echo "limactl stub: staged sub missing" >&2; exit 94; }
         echo applied ;;
@@ -393,6 +393,7 @@ case $url in
   *api.anthropic.com*) code=$(cat "$SIM/curl_ant" 2>/dev/null || echo 401) ;;
   *api.openai.com*) code=$(cat "$SIM/curl_oai" 2>/dev/null || echo 401) ;;
   *generativelanguage.googleapis.com*) code=$(cat "$SIM/curl_ggl" 2>/dev/null || echo 200) ;;
+  *notebooklm.google.com*) cat "$SIM/curl_ggl_geo" 2>/dev/null || echo "301 https://notebook.google.com/"; exit 0 ;;
   *api.github.com*) code=$(cat "$SIM/curl_gh" 2>/dev/null || echo 200) ;;
   *gstatic*) code=$(cat "$SIM/curl_inet" 2>/dev/null || echo 204) ;;
   *) code=$(cat "$SIM/curl_lan" 2>/dev/null || echo 204) ;;

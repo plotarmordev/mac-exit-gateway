@@ -14,6 +14,7 @@ mihomo's loopback controller only: it is never printed and never leaves the VM.
   gw-ctl status                      one JSON object with the health facts of the gateway
   gw-ctl set-mini-ts-ip <ip>         set MINI_TS_IP in /etc/nftables.conf and reload
   gw-ctl apply-sub <staged-path>     validate with mihomo -t, install config, restart gw-mihomo
+  gw-ctl apply-config <staged-path>  validate with mihomo -t, keep cached provider, restart gw-mihomo
 """
 import json
 import os
@@ -364,11 +365,11 @@ def cmd_refresh():
     return 0
 
 
-def cmd_apply_sub(staged_path):
+def _install_mihomo_config(staged_path, clear_cache):
     """Validate a staged mihomo-config.yaml, install it atomically, and restart gw-mihomo.
 
-    Moves the previous provider cache aside so the new subscription must fetch fresh, and
-    restores both the previous config and cache if Mihomo fails to restart.
+    When clear_cache is True (subscription swap), moves the previous provider cache aside so
+    the new subscription must fetch fresh. Restores the previous config (and cache) on failure.
     """
     if not os.path.isfile(staged_path):
         print("gw-ctl: staged config missing: %s" % staged_path, file=sys.stderr)
@@ -384,7 +385,7 @@ def cmd_apply_sub(staged_path):
     if had_old:
         shutil.copyfile(CONFIG, bak)
         os.chmod(bak, 0o600)
-    had_cache = os.path.isfile(cache)
+    had_cache = clear_cache and os.path.isfile(cache)
     if had_cache:
         os.replace(cache, cache_bak)
     tmp = CONFIG + ".new"
@@ -412,6 +413,14 @@ def cmd_apply_sub(staged_path):
             pass
     print("applied")
     return 0
+
+
+def cmd_apply_sub(staged_path):
+    return _install_mihomo_config(staged_path, clear_cache=True)
+
+
+def cmd_apply_config(staged_path):
+    return _install_mihomo_config(staged_path, clear_cache=False)
 
 
 def cmd_set_mini_ts_ip(ip):
@@ -468,6 +477,8 @@ def main(argv):
             return cmd_set_mini_ts_ip(argv[1])
         if len(argv) == 2 and argv[0] == "apply-sub":
             return cmd_apply_sub(argv[1])
+        if len(argv) == 2 and argv[0] == "apply-config":
+            return cmd_apply_config(argv[1])
     except ValueError as e:
         print("gw-ctl: %s" % e, file=sys.stderr)
         return 2
