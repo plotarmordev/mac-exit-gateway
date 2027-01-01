@@ -4,9 +4,9 @@ daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f  mihomo v1.19.3
 8eb876c2ccc4b6ff89e4a65d511815923b285e04503ba465809bf587f763da24  Ubuntu 26.04 server cloud image, release-20261016, arm64 (cloud-images.ubuntu.com SHA256SUMS)
 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39  Tailscale package signing key for Ubuntu resolute (pkgs.tailscale.com)
 7160c755b3c298f02d8d5d1f1290c4d69a6f26fd  lima-vm/socket_vmnet v1.2.2 (the commit the release tag points at)
-ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6  guest/nft-gateway.nft: its rules without comments (v3 + IPv4-TCP fast-path)
-f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826  the firewall settings (templates/nftables.conf) with sample addresses
-53076cc4759c14586e2cfc3d6f9c048b5d4d8fd6a55aff0ef2749dc86b0ffbcc  guest/gw-policy.sh: its commands without comments (v3 + UDP GRO + RPS/RFS)
+d7372c1ec0220b7fbd3dbe49847da08b4c2d46f7f16326a8d869bac91489fc43  guest/nft-gateway.nft: its rules without comments (v3 + IPv4-TCP fast-path + host fake-IP route)
+e0d612b47d371fac0cc0b27ff848af03f5881cfeb9f7c59afa33f992fec3bf19  the firewall settings (templates/nftables.conf) with sample addresses (+ DNS_PORT/FAKE_IP_NET)
+8617e701c59165d6d484c05fcd4339447c4862e2c1e20fcd084801d51d9d1983  guest/gw-policy.sh: its commands without comments (v3 + WAN fq qdisc + UDP GRO + RPS/RFS + WAN fake-IP TPROXY/TUN)
 b8b621c699e816ca19a888df7d0a983e5cdd06732a1d56996f444a4cc83278e6  guest/sysctl-gateway.conf: its settings without comments (v3 + thin-stream/RFS)
 df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3  guest/modules-load-gateway.conf: its modules without comments
 b5c7c08cd5e1334fd66ae923e9977881cec48752d7d9147b8a7139a675e69f83  bin/gw-watch-linux-arm64: prebuilt stripped static Linux ARM64 watchdog binary

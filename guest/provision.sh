@@ -36,7 +36,7 @@ virt=$(systemd-detect-virt --vm 2>/dev/null || true)
 [[ ${VERSION_CODENAME:-} == "$TS_CODENAME" && $(uname -m) == aarch64 ]] \
   || die "this kit is verified on Ubuntu $TS_CODENAME arm64 only; this VM is ${VERSION_CODENAME:-?} $(uname -m)"
 for f in provision.sh gw-ctl gw-watch authorized_keys nftables.conf mihomo-config.yaml gw-watch.env \
-         nft-gateway.nft gw-policy.sh gw.env netplan/99-gateway.yaml sudoers.d/gwadmin; do
+         nft-gateway.nft gw-policy.sh gw.env netplan/99-gateway.yaml sudoers.d/gwadmin rules/cn-ip.txt; do
   [[ -s $SRC/$f ]] || die "staged file missing or empty: $f"
 done
 chmod 700 "$SRC"   # private until the end: it holds the rendered secrets
@@ -124,6 +124,8 @@ modprobe -a nf_conntrack tcp_bbr sch_fq
 sysctl -q -p /etc/sysctl.d/90-gateway.conf
 install -m 755 "$SRC/gw-policy.sh" /usr/local/lib/gw/gw-policy.sh
 install -m 644 "$SRC/gw.env" "$GW/gw.env"
+install -d -m 755 "$GW/mihomo/rules"
+install -m 644 "$SRC/rules/cn-ip.txt" "$GW/mihomo/rules/cn-ip.txt"
 install -m 600 "$SRC/mihomo-config.yaml" "$GW/mihomo/config.yaml"
 /usr/local/bin/mihomo -t -d "$GW/mihomo" -f "$GW/mihomo/config.yaml" >/dev/null 2>&1 || die "mihomo does not accept the config"
 install -m 755 "$SRC/gw-watch" /usr/local/bin/gw-watch

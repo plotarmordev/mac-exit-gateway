@@ -136,6 +136,9 @@ case ${1:-} in
     elif [[ $dst == gw:/var/tmp/meg/gw-ctl ]]; then
       [[ $src == /Users/vmhost/meg-staging/gw-ctl && -f $SIM/meg-staging-gwctl ]] || { echo "limactl stub: missing staged gw-ctl: $src" >&2; exit 96; }
       cp "$SIM/meg-staging-gwctl" "$SIM/staged-gwctl"
+    elif [[ $dst == gw:/var/tmp/meg/cn-ip.txt ]]; then
+      [[ $src == /Users/vmhost/meg-staging/cn-ip.txt && -f $SIM/meg-staging-cnip ]] || { echo "limactl stub: missing staged cn-ip.txt: $src" >&2; exit 96; }
+      cp "$SIM/meg-staging-cnip" "$SIM/staged-cnip"
     else
       [[ $dst == gw:/var/tmp/meg/ ]] || { echo "limactl stub: unexpected copy target: $dst" >&2; exit 97; }
       # The staged tree comes from vmhost's private staging folder, which the copy behind sudo kept.
@@ -170,7 +173,7 @@ case ${1:-} in
         if _s provision_fails; then echo "provision: failed (as told)" >&2; exit 1; fi
         # What provision.sh refuses: a staged tree with something missing or empty.
         [[ -d $SIM/staged ]] || { echo "limactl stub: nothing was staged into the VM before provision.sh" >&2; exit 95; }
-        for f in provision.sh gw-ctl gw-watch authorized_keys nftables.conf mihomo-config.yaml gw-watch.env nft-gateway.nft gw-policy.sh; do
+        for f in provision.sh gw-ctl gw-watch authorized_keys nftables.conf mihomo-config.yaml gw-watch.env nft-gateway.nft gw-policy.sh rules/cn-ip.txt; do
           [[ -s $SIM/staged/$f ]] || { echo "limactl stub: staged file missing or empty: $f" >&2; exit 94; }
         done
         grep -q '{{' "$SIM/staged/nftables.conf" "$SIM/staged/mihomo-config.yaml" "$SIM/staged/gw-watch.env" \
@@ -215,7 +218,7 @@ case ${1:-} in
       "gw-ctl refresh") _m vm "$@"; echo 12 ;;
       "gw-ctl apply-sub" | "gw-ctl apply-config")
         _m vm "$@"
-        [[ -s $SIM/staged-sub.yaml ]] || { echo "limactl stub: staged sub missing" >&2; exit 94; }
+        [[ -s $SIM/staged-sub.yaml && -s $SIM/staged-cnip ]] || { echo "limactl stub: staged sub or cn-ip.txt missing" >&2; exit 94; }
         echo applied ;;
       "gw-ctl status") sed "s/MINI/$(cat "$SIM/mini_in_vm" 2>/dev/null)/" "$SIM/health.json" ;;   # MINI: the address the VM's firewall holds
       "gw-ctl set-mini-ts-ip") _m vm "$@"; echo "$a3" > "$SIM/mini_in_vm"; echo set ;;
@@ -608,6 +611,7 @@ case $dst in
   /Users/vmhost/exit-gateway.yaml) cp "$src" "$SIM/exit-gateway.yaml" ;;
   /Users/vmhost/meg-staging/mihomo-config.yaml) cp "$src" "$SIM/meg-staging-sub" ;;
   /Users/vmhost/meg-staging/gw-ctl) cp "$src" "$SIM/meg-staging-gwctl" ;;
+  /Users/vmhost/meg-staging/cn-ip.txt) cp "$src" "$SIM/meg-staging-cnip" ;;
   /Library/LaunchDaemons/*) mkdir -p "$SIM/plists"; cp "$src" "$SIM/plists/${dst##*/}" ;;
 esac
 exit 0

@@ -553,8 +553,9 @@ vm_lan_ip() { sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' <<< "$(gw_q ip -4 -o addr s
 
 # apply_overlay: optional external personal overlay outside git (~/.config/mac-exit-gateway/).
 # Completely silent when absent. When present, enforces mode 600/400 and splices optional
-# `# [listeners]`, `# [proxies]`, `# [proxy-groups]`, `# [rules]` blocks at the `# OVERLAY:*`
-# anchors in rendered/guest/mihomo-config.yaml (pure stdlib Python) and appends gw-watch.env.
+# `# [dns-policy]`, `# [listeners]`, `# [proxies]`, `# [provider-override]`, `# [proxy-groups]`,
+# `# [rules]`, `# [rules-after-ai]` blocks at `# OVERLAY:*` anchors in rendered/guest/mihomo-config.yaml
+# (pure stdlib Python) and appends gw-watch.env.
 apply_overlay() {
   [[ -d $OVERLAY_DIR ]] || return 0
   local custom=$OVERLAY_DIR/custom-proxies.yaml wenv=$OVERLAY_DIR/gw-watch.env
@@ -569,10 +570,20 @@ if st.st_mode & 0o077:
     sys.exit(1)
 
 anchors = {
+    "dns-policy": "# OVERLAY:DNS_POLICY",
     "listeners": "# OVERLAY:LISTENERS",
     "proxies": "# OVERLAY:PROXIES",
+    "provider-override": "# OVERLAY:PROVIDER_OVERRIDE",
     "proxy-groups": "# OVERLAY:GROUPS",
     "rules": "# OVERLAY:RULES_TOP",
+    "rules-after-ai": "# OVERLAY:RULES_AFTER_AI",
+}
+min_indents = {
+    "dns-policy": 4,
+    "provider-override": 6,
+    "proxy-groups": 2,
+    "rules": 2,
+    "rules-after-ai": 2,
 }
 sections = {k: [] for k in anchors}
 cur = None
@@ -591,14 +602,20 @@ with open(target_path) as f:
 
 for key, anchor in anchors.items():
     lines = sections[key]
-    if not any(l.strip() and not l.lstrip().startswith("#") for l in lines):
+    active = [l for l in lines if l.strip() and not l.lstrip().startswith("#")]
+    if not active:
         continue
     block = "".join(lines).rstrip("\n")
     if key in ("listeners", "proxies"):
         # Insert full top-level YAML key when the overlay provides list items without a header.
-        first = next((l for l in lines if l.strip() and not l.lstrip().startswith("#")), "")
-        if first.lstrip().startswith("-"):
+        if active[0].lstrip().startswith("-"):
             block = f"{key}:\n" + "\n".join(("  " + l if l.strip() and not l.startswith(" ") else l) for l in block.splitlines())
+    elif key in min_indents:
+        target_indent = min_indents[key]
+        cur_indent = min(len(l) - len(l.lstrip(" ")) for l in active)
+        if cur_indent < target_indent:
+            pad = " " * (target_indent - cur_indent)
+            block = "\n".join((pad + l if l.strip() else l) for l in block.splitlines())
     if anchor not in text:
         sys.stderr.write(f"overlay anchor missing in target: {anchor}\n")
         sys.exit(1)
@@ -775,5 +792,5 @@ defines_hash() {
 }
 # What the two files must hash to: the ruleset and the settings that were verified in the
 # stress lab (8 Dec 2026). test-setup.sh checks them too.
-GOLDEN_RULESET=ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6
-GOLDEN_DEFINES=f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
+GOLDEN_RULESET=d7372c1ec0220b7fbd3dbe49847da08b4c2d46f7f16326a8d869bac91489fc43
+GOLDEN_DEFINES=e0d612b47d371fac0cc0b27ff848af03f5881cfeb9f7c59afa33f992fec3bf19

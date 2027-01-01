@@ -110,8 +110,12 @@ privacy_scan() {  # no personal path, mail address, key or token; only the kit's
   [[ -z $bad ]] || { echo "hex strings that are not a known checksum: $bad"; return 1; }
   # Every IPv4 address is one of the kit's own (loopback, documentation and sample ranges, public
   # DNS): a home or tailnet address of somebody looks the same and is on no list.
+  # guest/rules/cn-ip.txt is APNIC's public Mainland China CIDR table and is validated separately
+  # for strict global-only IPv4 CIDRs with zero private/overseas overlap.
   allow=$(cd "$KIT_SRC" && grep -ohE '^[0-9][0-9./]*' tests/known-addresses.txt 2>/dev/null | sort -u)
-  bad=$(cd "$KIT_SRC" && grep -nHoE '\b([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?\b' $files | while IFS=: read -r f n a; do
+  local ip_files
+  ip_files=$(grep -v -e '/rules/cn-ip\.txt$' <<< "$files")
+  bad=$(cd "$KIT_SRC" && grep -nHoE '\b([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?\b' $ip_files | while IFS=: read -r f n a; do
     grep -qxF "$a" <<< "$allow" || printf '%s:%s ' "$f" "$n"; done)
   [[ -z $bad ]] || { echo "an address that is not in tests/known-addresses.txt (file:line): $bad"; return 1; }
 }
@@ -249,6 +253,55 @@ assert m.main(["select", "JP-Auto", "AI-Google"]) == 0
 assert m.main(["country", "US"]) == 0
 assert m.main(["groups"]) == 0
 assert m.main(["refresh"]) == 0
+# summarize_groups automatically discovers custom overlay groups (excluding GLOBAL and individual nodes)
+s_ext = m.summarize_groups({
+    "EXIT": {"now": "Auto-Fastest", "all": ["Auto-Fastest", "US-Auto"]},
+    "GLOBAL": {"now": "DIRECT", "all": ["DIRECT", "EXIT"]},
+    "My-Custom-Group": {"now": "EU-Auto", "all": ["EU-Auto", "Auto-Fastest"]},
+    "My-Direct-Choice": {"now": "DIRECT", "all": ["DIRECT", "EXIT"]},
+    "My-Broken-Overlay": {"now": "COMPATIBLE", "all": ["COMPATIBLE"]},
+    "Single-Node-01": {"type": "Hysteria2"},
+})
+assert "GLOBAL" not in s_ext and "Single-Node-01" not in s_ext
+assert s_ext["My-Custom-Group"] == {"now": "EU-Auto", "count": 2, "leak": False}
+assert s_ext["My-Direct-Choice"] == {"now": "DIRECT", "count": 1, "leak": False}
+assert s_ext["My-Broken-Overlay"]["leak"] is True
+# overlay_warm_groups picks up only non-lazy url-test/fallback groups under # OVERLAY:GROUPS
+warm = m.overlay_warm_groups("""
+proxy-groups:
+  - name: Manual-Pick
+    type: select
+# OVERLAY:GROUPS
+  - name: My-Custom-Group
+    type: select
+    proxies: [My-Custom-Priority]
+  - name: My-Custom-Priority
+    type: fallback
+    lazy: false
+  - name: My-Lazy-Auto
+    type: url-test
+    lazy: true
+  - name: My-Fast-Auto
+    type: url-test
+rule-providers:
+  cn_ip: {}
+""")
+assert warm == ["My-Custom-Priority", "My-Fast-Auto"], warm
+# validate_cn_ip_file accepts the shipped geo-verified CN ruleset and rejects empty/private/malformed files
+import os, tempfile
+assert m.validate_cn_ip_file(os.path.join(os.path.dirname(sys.argv[1]), "rules", "cn-ip.txt")) >= 3000
+for bad_content in ("", "# only comment\n", "192.168.1.0/24\n", "10.0.0.0/8\n", "198.18.0.0/15\n", "not-a-cidr\n"):
+    with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+        tf.write(bad_content)
+        tf_path = tf.name
+    try:
+        try:
+            m.validate_cn_ip_file(tf_path)
+            raise SystemExit("validate_cn_ip_file should reject %r" % bad_content)
+        except ValueError:
+            pass
+    finally:
+        os.unlink(tf_path)
 assert called == [
     ("nodes", "EXIT"),
     ("nodes", "AI-Claude"),
@@ -261,10 +314,14 @@ assert called == [
 EOF
 chk "prebuilt static Linux ARM64 gw-watch binary matches its SHA-256 checksum" bash -c '(cd "$1" && shasum -a 256 -c bin/gw-watch-linux-arm64.sha256 --status) && file "$1/bin/gw-watch-linux-arm64" | grep -q "ARM aarch64.*statically linked"' _ "$KIT_SRC"
 chk "the VM files that are copied byte for byte are the verified ones" bash -c '(cd "$1" && shasum -a 256 -c tests/verified-files.sha256 --status)' _ "$KIT_SRC"
-chk "gw-policy.sh: the same commands as the verified one, only comments differ" test "$(body_hash "$KIT_SRC/guest/gw-policy.sh")" = 53076cc4759c14586e2cfc3d6f9c048b5d4d8fd6a55aff0ef2749dc86b0ffbcc
+chk "gw-policy.sh: the same commands as the verified one, only comments differ" test "$(body_hash "$KIT_SRC/guest/gw-policy.sh")" = 8617e701c59165d6d484c05fcd4339447c4862e2c1e20fcd084801d51d9d1983
 chk "sysctl-gateway.conf: the same settings as the verified one" test "$(body_hash "$KIT_SRC/guest/sysctl-gateway.conf")" = b8b621c699e816ca19a888df7d0a983e5cdd06732a1d56996f444a4cc83278e6
 chk "modules-load-gateway.conf: the same modules as the verified one" test "$(body_hash "$KIT_SRC/guest/modules-load-gateway.conf")" = df4d4f0b76b630fe9f454a30e91cc4e353c94b74cbb53892285d316b872207c3
-chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = ac164038ed85026344262080779b74ad803aaa5648edb9d11b50338dea2a8bc6
+chk "the firewall rules are the verified ruleset" test "$(body_hash "$KIT_SRC/guest/nft-gateway.nft")" = d7372c1ec0220b7fbd3dbe49847da08b4c2d46f7f16326a8d869bac91489fc43
+chk "firewall has narrow host fake-IP TPROXY, DNS, QUIC reject, and fail-closed forward guards" bash -c '
+  for c in "lan-fakeip-tproxy" "LAN host fake-IP DNS" "lan-fakeip-quic-reject" "lan-fakeip-unproxied-reject" "lan-fakeip-udp-to-tun" "tun-to-lan-fakeip"; do
+    grep -qF "\"$c\"" "$1/guest/nft-gateway.nft" || { echo "missing nft comment: $c"; exit 1; }
+  done' _ "$KIT_SRC"
 chk "mihomo template bans stack: system/mixed (avoids source-port TIME_WAIT stall)" bash -c '! grep -Eq "^[[:space:]]*stack:[[:space:]]*(system|mixed)([[:space:]#]|$)" "$1/templates/mihomo-config.yaml"' _ "$KIT_SRC"
 chk "provision.sh forces IPv4 on apt-get and retries Mihomo controller check" bash -c 'grep -q "Acquire::ForceIPv4=true" "$1/guest/provision.sh" && grep -q -- "--retry 5 --retry-connrefused" "$1/guest/provision.sh"' _ "$KIT_SRC"
 chk "no Mihomo /configs hot-reload or systemctl reload gw-mihomo anywhere in the kit" bash -c '! grep -rnE "(/configs([^a-zA-Z0-9_-]|$)|systemctl[[:space:]]+reload[[:space:]]+gw-mihomo|ExecReload=)" "$1/guest" "$1/gw-watch/src" "$1/host" "$1/lib" "$1/setup.sh" "$1/switch-to-ethernet.sh" "$1/verify.sh" "$1/nodes.sh" "$1/uninstall.sh" | grep -qvE "^[^:]+:[0-9]+:[[:space:]]*(#|//)"' _ "$KIT_SRC"
@@ -350,7 +407,8 @@ chk "the subscription link reached mihomo's provider slot" test "$(yaml_get 'd["
 chk "the controller secret is in the mihomo config" test "$(yaml_get 'd["secret"]' "$(r guest/mihomo-config.yaml)")" = "$SEC"
 chk "the controller listens on loopback only" test "$(yaml_get 'd["external-controller"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:9090
 chk "exit-node TCP uses TPROXY :7893 and TUN uses stack: gvisor (never system/mixed)" test "$(yaml_get 'str(d["tproxy-port"]) + ":" + d["tun"]["stack"] + ":" + str(d["tun"]["auto-route"])' "$(r guest/mihomo-config.yaml)")" = "7893:gvisor:False"
-chk "fake-IP DNS on 127.0.0.1:1053" test "$(yaml_get 'd["dns"]["listen"]' "$(r guest/mihomo-config.yaml)")" = 127.0.0.1:1053
+chk "fake-IP DNS on 0.0.0.0:1053 (nftables restricts WAN access to host_fakeip_src)" test "$(yaml_get 'd["dns"]["listen"]' "$(r guest/mihomo-config.yaml)")" = 0.0.0.0:1053
+chk "fake-IP DNS enforces IPv4-only 198.18.0.1/16 pool" test "$(yaml_get 'str(d["dns"]["ipv6"]) + ":" + d["dns"]["enhanced-mode"] + ":" + d["dns"]["fake-ip-range"]' "$(r guest/mihomo-config.yaml)")" = "False:fake-ip:198.18.0.1/16"
 chk "the SNI sniffer is on" test "$(yaml_get 'd["sniffer"]["enable"]' "$(r guest/mihomo-config.yaml)")" = True
 chk "loopback and 0.0.0.0/8 are rejected for clients" grep -qF -e 'IP-CIDR,0.0.0.0/8,REJECT,no-resolve' -e 'IP-CIDR,127.0.0.0/8,REJECT,no-resolve' "$(r guest/mihomo-config.yaml)"
 chk "everything else leaves through EXIT" grep -qF 'MATCH,EXIT' "$(r guest/mihomo-config.yaml)"
@@ -400,21 +458,309 @@ for h in ("cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "a
           "www.googleapis.com", "accounts.google.com", "notebooklm.google.com", "ai.google.dev", "antigravity.google"):
     assert match(h) == "AI-Google", f"{h} matched {match(h)!r}"
 assert match("www.gstatic.com") == "EXIT", f"www.gstatic.com matched {match('www.gstatic.com')!r}"
+assert match("youtube.com") == "EXIT", f"youtube.com matched {match('youtube.com')!r}"
+assert match("youtu.be") == "EXIT", f"youtu.be matched {match('youtu.be')!r}"
+PY
+chk "Apple Maps China / Find My / AutoNavi domains route via cn-direct-safe after private-CIDR guards while general/AI/iCloud stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import re, sys, yaml
+with open(sys.argv[1]) as f:
+    d = yaml.safe_load(f)
+raw_rules = d["rules"]
+priv_idx = raw_rules.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
+match_idx = raw_rules.index("MATCH,EXIT")
+for rule_line in (
+    "SUB-RULE,(DOMAIN-SUFFIX,ls.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,gs-loc.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,gs-loc-cn.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,apple-mapkit.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,maps.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,autonavi.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,amap.com),cn-direct-safe",
+):
+    idx = raw_rules.index(rule_line)
+    assert priv_idx < idx < match_idx, f"{rule_line} at {idx} outside ({priv_idx}, {match_idx})"
+def parse_rule(line):
+    m = re.match(r"^SUB-RULE,\((DOMAIN(?:-SUFFIX)?),([^,]+)\),cn-direct-safe$", line)
+    if m:
+        return [m.group(1), m.group(2), "DIRECT"]
+    return line.split(",")
+rules = [parse_rule(r) for r in raw_rules]
+def match(host):
+    h = host.lower()
+    for r in rules:
+        t = r[0]
+        if t == "DOMAIN" and h == r[1].lower():
+            return r[2]
+        if t == "DOMAIN-SUFFIX" and (h == r[1].lower() or h.endswith("." + r[1].lower())):
+            return r[2]
+        if t == "DOMAIN-KEYWORD" and r[1].lower() in h:
+            return r[2]
+        if t == "MATCH":
+            return r[1]
+    return None
+for h in (
+    "gspe1-ssl.ls.apple.com",
+    "gspe35-ssl.ls.apple.com",
+    "gspe19-cn-ssl.ls.apple.com",
+    "gspe11-2-cn-ssl.ls.apple.com",
+    "gspe79-cn-ssl.ls.apple.com",
+    "gsp10-ssl-cn.ls.apple.com",
+    "gs-loc.apple.com",
+    "gs-loc-cn.apple.com",
+    "cdn.apple-mapkit.com",
+    "maps.apple.com",
+    "dispatcher.is.autonavi.com",
+    "shift.is.autonavi.com",
+    "restapi.amap.com",
+):
+    assert match(h) == "DIRECT", f"{h} matched {match(h)!r}"
+for h, want in (
+    ("api.anthropic.com", "AI-Claude"),
+    ("api.openai.com", "AI-OpenAI"),
+    ("generativelanguage.googleapis.com", "AI-Google"),
+    ("fmipmobile.icloud.com", "EXIT"),
+    ("fmfmobile.icloud.com", "EXIT"),
+    ("www.cloudflare.com", "EXIT"),
+    ("1.1.1.1", "EXIT"),
+):
+    assert match(h) == want, f"{h} matched {match(h)!r}, want {want!r}"
+PY
+chk "Chinese apps & .cn route via DNS-rebinding-safe cn-direct-safe with 1-to-1 CN DoH while AI/TikTok/overseas cloud stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import re, sys, yaml
+with open(sys.argv[1]) as f:
+    d = yaml.safe_load(f)
+raw_rules = d["rules"]
+cn_doh = ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"]
+ns_pol = d["dns"]["nameserver-policy"]
+fake_filter = set(d["dns"]["fake-ip-filter"])
+
+# 0. sub-rules.cn-direct-safe enforces resolved private/loopback/LAN/CGNAT/fake-IP REJECT before MATCH,DIRECT
+sub = (d.get("sub-rules") or {}).get("cn-direct-safe")
+assert isinstance(sub, list), f"missing sub-rules.cn-direct-safe: {d.get('sub-rules')!r}"
+for req_rej in (
+    "IP-CIDR,0.0.0.0/8,REJECT",
+    "IP-CIDR,127.0.0.0/8,REJECT",
+    "IP-CIDR,10.0.0.0/8,REJECT",
+    "IP-CIDR,172.16.0.0/12,REJECT",
+    "IP-CIDR,192.168.0.0/16,REJECT",
+    "IP-CIDR,100.64.0.0/10,REJECT",
+    "IP-CIDR,169.254.0.0/16,REJECT",
+    "IP-CIDR,198.18.0.0/15,REJECT",
+    "IP-CIDR,224.0.0.0/4,REJECT",
+    "IP-CIDR,240.0.0.0/4,REJECT",
+):
+    assert req_rej in sub and "no-resolve" not in req_rej, f"missing resolved guard {req_rej} in cn-direct-safe"
+assert sub[-1] == "MATCH,DIRECT", sub
+
+# 1. Offline-deterministic: no GeoIP/GeoSite rules; no raw domain DIRECT rules bypassing cn-direct-safe; no duplicate rules
+assert len(raw_rules) == len(set(raw_rules)), "duplicate rule in rules"
+parsed_rules = []
+for i, raw in enumerate(raw_rules):
+    m = re.match(r"^SUB-RULE,\((DOMAIN(?:-SUFFIX)?),([^,]+)\),cn-direct-safe$", raw)
+    if m:
+        parsed_rules.append([m.group(1), m.group(2), "DIRECT", True])
+    else:
+        parts = raw.split(",")
+        assert parts[0] not in ("GEOIP", "GEOSITE"), f"external GeoDB rule forbidden: {parts}"
+        if parts[0] in ("DOMAIN", "DOMAIN-SUFFIX"):
+            assert parts[2] != "DIRECT", f"raw domain DIRECT rule bypasses cn-direct-safe: {raw}"
+        parsed_rules.append(parts + [False])
+
+# 2. Ordering & 1-to-1 cn-direct-safe <-> domestic CN DoH nameserver-policy sync
+priv_idx = raw_rules.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
+ai_end_idx = raw_rules.index("DOMAIN-SUFFIX,githubassets.com,AI-Safe")
+match_idx = raw_rules.index("MATCH,EXIT")
+assert priv_idx < ai_end_idx < match_idx
+for i, r in enumerate(parsed_rules):
+    if r[-1] is True:
+        assert ai_end_idx < i < match_idx, f"cn-direct-safe rule {r} out of order (idx={i})"
+        pol_key = r[1] if r[0] == "DOMAIN" else "+." + r[1]
+        assert ns_pol.get(pol_key) == cn_doh, f"missing/mismatched nameserver-policy for {pol_key!r}: {ns_pol.get(pol_key)!r}"
+assert not any(k in fake_filter for k in ("+.goofish.com", "+.taobao.com", "+.cn")), "CN domains must stay on fake-ip"
+
+def match_rule(host):
+    h = host.lower()
+    for r in parsed_rules:
+        t = r[0]
+        if t == "DOMAIN" and h == r[1].lower():
+            return r[2]
+        if t == "DOMAIN-SUFFIX" and (h == r[1].lower() or h.endswith("." + r[1].lower())):
+            return r[2]
+        if t == "DOMAIN-KEYWORD" and r[1].lower() in h:
+            return r[2]
+        if t == "MATCH":
+            return r[1]
+    return None
+
+def match_ns(host):
+    h = host.lower()
+    for k, v in ns_pol.items():
+        kl = k.lower()
+        if kl.startswith("+."):
+            suf = kl[2:]
+            if h == suf or h.endswith("." + suf):
+                return v
+        elif h == kl:
+            return v
+    return None
+
+# 3. Major Chinese apps + mainland COS + .cn MUST route DIRECT and resolve via domestic CN DoH
+for h in (
+    "www.goofish.com", "h5api.m.goofish.com", "acs.m.goofish.com", "idlefish.com", "xianyu.mobi",
+    "g.alicdn.com", "slsrole.alicdn.com", "m.taobao.com", "amdc.m.taobao.com", "tmall.com",
+    "zconfig.alibabausercontent.com", "amdc-sibling.alipay.com.cn", "qr.alipay.com",
+    "bucket.oss-cn-hangzhou.aliyuncs.com", "proj.cn-shanghai.log.aliyuncs.com", "dashscope.aliyuncs.com",
+    "tbcdn.cn", "cainiao.com", "ele.me", "quark.cn",
+    "m.dianping.com", "dpfile.com", "i.meituan.com", "sankuai.com",
+    "szextshort.weixin.qq.com", "res.wx.qq.com", "servicewechat.com", "tenpay.com",
+    "wechat.com", "www.wechat.com", "long.wechat.com", "short.wechat.com",
+    "szshort.wechat.com", "szlong.wechat.com", "weixin.com",
+    "qpic.cn", "gtimg.cn", "gtimg.com", "bucket.cos.ap-guangzhou.myqcloud.com",
+    "www.xiaohongshu.com", "sns-webpic-qc.xhscdn.com",
+    "m.jd.com", "img10.360buyimg.com", "mobile.yangkeduo.com", "pinduoduo.com", "www.dewu.com",
+    "www.douyin.com", "p3-pc-sign.douyinpic.com", "v26-web.douyinvod.com", "aweme.snssdk.com",
+    "feishu.cn", "www.toutiao.com",
+    "www.bilibili.com", "upos-sz-mirrorcos.bilivideo.com", "i0.hdslb.com",
+    "music.163.com", "www.kuaishou.com", "m.weibo.cn", "www.zhihu.com", "www.baidu.com",
+    "kyfw.12306.cn", "m.ctrip.com", "common.didichuxing.com", "www.icbc.com.cn",
+):
+    assert match_rule(h) == "DIRECT", f"{h} matched {match_rule(h)!r}, want DIRECT"
+    assert match_ns(h) == cn_doh, f"{h} nameserver-policy={match_ns(h)!r}, want CN DoH"
+
+# 4. International services & overseas counterparts MUST stay proxied with zero CN DNS leaks
+for h, want in (
+    ("www.tiktok.com", "EXIT"),
+    ("api16-normal-c-useast1a.tiktokv.com", "EXIT"),
+    ("p16-sign-sg.tiktokcdn.com", "EXIT"),
+    ("www.capcut.com", "EXIT"),
+    ("www.larksuite.com", "EXIT"),
+    ("www.rednote.com", "EXIT"),
+    ("www.poizon.com", "EXIT"),
+    ("www.didiglobal.com", "EXIT"),
+    ("dashscope-intl.aliyuncs.com", "EXIT"),
+    ("oss-us-west-1.aliyuncs.com", "EXIT"),
+    ("bucket.cos.ap-singapore.myqcloud.com", "EXIT"),
+    ("bucket.cos.na-siliconvalley.myqcloud.com", "EXIT"),
+    ("www.google.com", "AI-Google"),
+    ("generativelanguage.googleapis.com", "AI-Google"),
+    ("api.openai.com", "AI-OpenAI"),
+    ("chatgpt.com", "AI-OpenAI"),
+    ("api.anthropic.com", "AI-Claude"),
+    ("claude.ai", "AI-Claude"),
+    ("www.youtube.com", "EXIT"),
+    ("x.com", "EXIT"),
+    ("api.x.com", "EXIT"),
+    ("api.github.com", "AI-Safe"),
+    ("api.telegram.org", "EXIT"),
+    ("discord.gg", "EXIT"),
+    ("www.instagram.com", "EXIT"),
+):
+    assert match_rule(h) == want, f"{h} matched {match_rule(h)!r}, want {want!r}"
+    assert match_ns(h) is None, f"{h} leaked into CN nameserver-policy: {match_ns(h)!r}"
+PY
+chk "offline Mainland China IPv4 CIDR rule-provider (cn_ip) is strictly CN-only, no-resolve before MATCH,EXIT, and WeChat MMTLS skips sniffer" python3 - "$(r guest/mihomo-config.yaml)" "$KIT_SRC/guest/rules/cn-ip.txt" <<'PY'
+import ipaddress, sys, yaml
+
+with open(sys.argv[1]) as f:
+    d = yaml.safe_load(f)
+
+# 1. Offline file rule-provider (zero network fetch at boot)
+rp = (d.get("rule-providers") or {}).get("cn_ip")
+assert isinstance(rp, dict), f"missing cn_ip rule-provider: {d.get('rule-providers')!r}"
+assert rp.get("type") == "file", rp
+assert rp.get("behavior") == "ipcidr", rp
+assert rp.get("format") == "text", rp
+assert rp.get("path") == "./rules/cn-ip.txt", rp
+assert "url" not in rp, f"cn_ip must be 100% offline (no url): {rp}"
+
+# 2. RULE-SET,cn_ip,DIRECT,no-resolve immediately before MATCH,EXIT (after private REJECT & AI/domain rules)
+raw_rules = d["rules"]
+priv_idx = raw_rules.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
+match_idx = raw_rules.index("MATCH,EXIT")
+cn_ip_idx = raw_rules.index("RULE-SET,cn_ip,DIRECT,no-resolve")
+assert priv_idx < cn_ip_idx == match_idx - 1, f"cn_ip rule out of position: {cn_ip_idx} vs match {match_idx}"
+
+# 3. Sniffer skips WeChat binary MMTLS domains while staying enabled for other fake-IP flows
+sn = d["sniffer"]
+assert sn.get("enable") is True and sn.get("override-destination") is True, sn
+skip = set(sn.get("skip-domain") or [])
+for pat in ("+.weixin.qq.com", "+.wechat.com", "+.weixin.com"):
+    assert pat in skip, f"missing {pat!r} in sniffer.skip-domain: {skip!r}"
+
+# 4. Strict audit of static APNIC Mainland China CIDR file
+nets = []
+seen = set()
+with open(sys.argv[2]) as f:
+    for lineno, raw in enumerate(f, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        net = ipaddress.IPv4Network(line, strict=True)
+        assert line not in seen, f"duplicate CIDR {line} at line {lineno}"
+        assert net.is_global, f"non-global CIDR {net} at line {lineno}"
+        seen.add(line)
+        nets.append(net)
+assert 3000 <= len(nets) <= 12000, f"unexpected cn_ip CIDR count: {len(nets)}"
+
+# Zero overlap with private/reserved/CGNAT/fake-ip or overseas DNS/CDN/messaging/cloud blocks
+forbidden = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+    "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9",
+    "49.51.0.0/16",
+    "104.16.0.0/12", "172.64.0.0/13", "198.41.192.0/18", "162.159.0.0/16",
+    "149.154.160.0/20", "91.108.4.0/22", "91.108.56.0/22",
+    "157.240.0.0/16", "31.13.64.0/18", "179.60.192.0/22",
+    "142.250.0.0/15", "172.217.0.0/16", "17.0.0.0/8",
+]
+for fstr in forbidden:
+    fn = ipaddress.IPv4Network(fstr, strict=False)
+    for cn in nets:
+        assert not cn.overlaps(fn), f"cn_ip {cn} overlaps forbidden {fn}"
+
+# Key Mainland China WeChat HTTP-DNS, Telecom/Unicom MMTLS, and CN DoH IPs must match
+for ip_str in ("182.254.116.116", "119.147.19.76", "157.148.62.239", "101.91.0.1", "183.3.226.35", "223.5.5.5", "120.53.53.53"):
+    addr = ipaddress.IPv4Address(ip_str)
+    assert any(addr in cn for cn in nets), f"expected CN IP {ip_str} missing from cn-ip.txt"
 PY
 chk "no proxy-group uses type fallback (glues to a slow node until hard death)" test "$(yaml_get 'all(g["type"] != "fallback" for g in d["proxy-groups"])' "$(r guest/mihomo-config.yaml)")" = True
-chk "every auto group is url-test with tight bounds (interval<=180, tolerance<=80, timeout<=3000)" test "$(yaml_get 'all(g["type"]=="url-test" and g.get("interval",9999)<=180 and g.get("tolerance",9999)<=80 and g.get("timeout",9999)<=3000 for g in d["proxy-groups"] if g["name"]=="Auto-Fastest" or g["name"].endswith("-Auto") or g["name"].startswith("AI-") and g["name"].endswith("-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
+chk "every auto group is url-test with tight bounds (interval<=180, tolerance<=250, timeout<=3000)" test "$(yaml_get 'all(g["type"]=="url-test" and g.get("interval",9999)<=180 and g.get("tolerance",9999)<=250 and g.get("timeout",9999)<=3000 for g in d["proxy-groups"] if g["name"]=="Auto-Fastest" or g["name"].endswith("-Auto") or g["name"].startswith("AI-") and g["name"].endswith("-Auto"))' "$(r guest/mihomo-config.yaml)")" = True
 chk "Auto-Fastest keeps latency fresh before traffic bursts (lazy: false)" test "$(yaml_get '[g for g in d["proxy-groups"] if g["name"]=="Auto-Fastest"][0].get("lazy")' "$(r guest/mihomo-config.yaml)")" = False
-chk "provider health-check is non-lazy with distinct URL and internal DoH avoids respect-rules EXIT deadlock" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
-import sys, yaml
+chk "provider & group health-checks use gstatic (no Cloudflare WAF 403 false-deadouts), banner filter, and internal DoH avoids EXIT deadlock" python3 - "$(r guest/mihomo-config.yaml)" "$T/repo/guest/gw-ctl" <<'PY'
+import re, sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
-hc = d["proxy-providers"]["subscription"]["health-check"]
-assert hc["lazy"] is False and hc["url"] != "https://cp.cloudflare.com/generate_204", hc
+gw_ctl_src = open(sys.argv[2]).read()
+prov = d["proxy-providers"]["subscription"]
+hc = prov["health-check"]
+assert hc["lazy"] is False and hc["url"] == "https://www.gstatic.com/generate_204", hc
+assert hc.get("interval", 999) <= 60 and hc.get("timeout", 9999) <= 3000 and hc.get("expected-status") == "204", hc
+assert "剩余" in (prov.get("exclude-filter") or ""), prov.get("exclude-filter")
+ov = prov.get("override") or {}
+assert ov.get("udp") is True and "up" not in ov and "down" not in ov, ov
+assert d["profile"]["store-fake-ip"] is True, d["profile"]
+assert d["unified-delay"] is False, d["unified-delay"]
+assert d["sniffer"]["override-destination"] is True, d["sniffer"]
+assert d["dns"]["prefer-h3"] is False, d["dns"]
+groups_by_name = {g["name"]: g for g in d["proxy-groups"]}
+for g in d["proxy-groups"]:
+    if g.get("type") in ("url-test", "fallback"):
+        assert g.get("url") == "https://www.gstatic.com/generate_204", (g["name"], g.get("url"))
+assert "cp.cloudflare.com/generate_204" not in gw_ctl_src, "gw-ctl still warms with cp.cloudflare.com"
+af = groups_by_name["Auto-Fastest"]
+assert af.get("interval", 999) <= 60 and af.get("tolerance", 999) <= 250 and af.get("max-failed-times", 99) <= 2, af
+assert "0\\.01x" in af["exclude-filter"], af["exclude-filter"]
+eu_re = re.compile(groups_by_name["EU-Auto"]["filter"])
+assert eu_re.search("🇮🇹意大利01") and eu_re.search("🇬🇧英国伦敦01"), "EU-Auto must match IT and UK"
+for gn in ("AI-Safe-Auto", "AI-Safe-NoSG", "AI-Google-Auto", "US-Auto", "JP-Auto", "EU-Auto", "AI-Claude-Auto", "AI-OpenAI-Auto"):
+    g = groups_by_name[gn]
+    assert g.get("interval", 999) <= 60 and g.get("tolerance", 999) <= 250 and g.get("timeout", 9999) <= 3000, g
 assert "global-client-fingerprint" not in d
 assert "AND,((IN-TYPE,INNER),(IP-CIDR,223.5.5.5/32,no-resolve)),DIRECT" in d["rules"]
 assert "AND,((IN-TYPE,INNER),(IP-CIDR,120.53.53.53/32,no-resolve)),DIRECT" in d["rules"]
 PY
 chk "the watchdog gets the same secret" grep -qxF "GW_WATCH_FO_SECRET=$SEC" "$(r guest/gw-watch.env)"
-chk "the firewall settings are the verified ones (the stress lab's, with your addresses)" test "$(body_hash <(sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$(r guest/nftables.conf)"))" = f88063e3a49270ebdd8cc4424a1c9adf4ac945ffb074ab8188877a4f2afa5826
+chk "the firewall settings are the verified ones (the stress lab's, with your addresses)" test "$(body_hash <(sed -E 's#^(define HOME_LAN[[:space:]]*=[[:space:]]*).*#\1192.168.1.0/24#; s#^(define MINI_TS_IP[[:space:]]*=[[:space:]]*).*#\1100.64.0.99#' "$(r guest/nftables.conf)"))" = e0d612b47d371fac0cc0b27ff848af03f5881cfeb9f7c59afa33f992fec3bf19
 chk "the firewall holds the home network" grep -qF 'define HOME_LAN    = 192.168.1.0/24' "$(r guest/nftables.conf)"
 chk "the firewall uses the placeholder for the Mac's tailnet address until it is known" grep -qF 'define MINI_TS_IP  = 100.64.0.99' "$(r guest/nftables.conf)"
 chk "and the dry run says so" out_has "placeholder 100.64.0.99"
@@ -463,10 +809,32 @@ if [[ -x $REAL_LIMACTL ]]; then chk "Lima itself validates the VM file (cable)" 
 mkdir -p "$T/home/.config/mac-exit-gateway"
 chmod 700 "$T/home/.config/mac-exit-gateway"
 cat > "$T/home/.config/mac-exit-gateway/custom-proxies.yaml" <<'EOF'
+# [dns-policy]
+"+.custom-direct.example": *cn_doh
 # [proxies]
 - {name: custom-node, type: socks5, server: 203.0.113.55, port: 1080}
+# [provider-override]
+up: "50 Mbps"
+down: "200 Mbps"
+# [proxy-groups]
+- name: My-Custom-Group
+  type: select
+  proxies:
+    - My-Custom-Priority
+    - EU-Auto
+- name: My-Custom-Priority
+  type: fallback
+  proxies:
+    - EU-Auto
+    - Auto-Fastest
+  url: https://www.gstatic.com/generate_204
+  interval: 45
+  timeout: 3000
+  lazy: false
 # [rules]
   - DOMAIN-SUFFIX,custom-target.example,custom-node
+# [rules-after-ai]
+- DOMAIN-SUFFIX,example.com,My-Custom-Group
 EOF
 chmod 600 "$T/home/.config/mac-exit-gateway/custom-proxies.yaml"
 printf 'GW_WATCH_FAILOVER=dry-run\n' > "$T/home/.config/mac-exit-gateway/gw-watch.env"
@@ -474,12 +842,23 @@ chmod 600 "$T/home/.config/mac-exit-gateway/gw-watch.env"
 kit setup.sh --dry-run
 chk "external overlay renders cleanly" rc_is 0
 chk "external overlay produces valid YAML" yaml_ok "$(r guest/mihomo-config.yaml)"
-chk "external overlay spliced custom proxy" test "$(yaml_get 'd["proxies"][0]["name"]' "$(r guest/mihomo-config.yaml)")" = custom-node
-chk "external overlay rule placed after private CIDR reject and before MATCH,EXIT" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+chk "external overlay spliced custom proxy, provider-override, dns-policy, proxy-groups, and rules" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
+assert d["proxies"][0]["name"] == "custom-node"
+ov = d["proxy-providers"]["subscription"]["override"]
+assert ov["up"] == "50 Mbps" and ov["down"] == "200 Mbps", ov
+assert d["dns"]["nameserver-policy"]["+.custom-direct.example"] == ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"]
+groups = {g["name"]: g for g in d["proxy-groups"]}
+assert "My-Custom-Group" in groups and groups["My-Custom-Priority"]["type"] == "fallback"
 r = d["rules"]
-assert r.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve") < r.index("DOMAIN-SUFFIX,custom-target.example,custom-node") < r.index("MATCH,EXIT")
+priv_idx = r.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
+top_idx = r.index("DOMAIN-SUFFIX,custom-target.example,custom-node")
+ai_idx = r.index("DOMAIN-SUFFIX,githubassets.com,AI-Safe")
+after_ai_idx = r.index("DOMAIN-SUFFIX,example.com,My-Custom-Group")
+direct_idx = r.index("SUB-RULE,(DOMAIN-SUFFIX,ls.apple.com),cn-direct-safe")
+match_idx = r.index("MATCH,EXIT")
+assert priv_idx < top_idx < ai_idx < after_ai_idx < direct_idx < match_idx
 PY
 chk "external overlay appended gw-watch.env" file_has "GW_WATCH_FAILOVER=dry-run" "$(r guest/gw-watch.env)"
 chmod 644 "$T/home/.config/mac-exit-gateway/custom-proxies.yaml"
@@ -771,6 +1150,7 @@ chk "nodes.sh reload --dry-run exits 0" rc_is 0
 kit nodes.sh reload
 chk "nodes.sh reload hot-applies rendered mihomo-config.yaml without VM reboot" rc_is 0
 chk "reload updated in-VM gw-ctl before apply-config" log_has "vm${L}install${L}-o${L}root${L}-g${L}root${L}-m${L}755${L}/var/tmp/meg/gw-ctl${L}/usr/local/bin/gw-ctl"
+chk "reload copied offline cn-ip.txt via scp before apply-config" log_has "limactl${L}--tty=false${L}copy${L}--backend=scp${L}/Users/vmhost/meg-staging/cn-ip.txt${L}gw:/var/tmp/meg/cn-ip.txt"
 chk "reload called gw-ctl apply-config" log_has "vm${L}gw-ctl${L}apply-config${L}/var/tmp/meg/mihomo-config.yaml"
 rm -f "$T/sim/vm_running"
 kit nodes.sh

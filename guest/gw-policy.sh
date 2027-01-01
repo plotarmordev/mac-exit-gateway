@@ -63,19 +63,23 @@ rules() {
         || ip "$fam" rule add pref 5220 iif "$ifc" lookup $FAILCLOSED_TABLE
     done
   done
+  has_rule -4 5220 "iif $WAN_IF( \[detached\])?( |$)" "to $FAKE_IP_NET( |$)" "lookup $FAILCLOSED_TABLE" \
+    || ip -4 rule add pref 5220 iif "$WAN_IF" to "$FAKE_IP_NET" lookup $FAILCLOSED_TABLE
   ip -4 route replace local default dev lo table $TPROXY_TABLE
   tproxy_ok=1
   for ifc in "$LAN_IF" "$CANARY_IF"; do
     has_rule -4 5219 "iif $ifc( \[detached\])?( |$)" "fwmark $TPROXY_MARK/$TPROXY_MARK" "lookup $TPROXY_TABLE" || tproxy_ok=0
   done
+  has_rule -4 5219 "iif $WAN_IF( \[detached\])?( |$)" "to $FAKE_IP_NET( |$)" "fwmark $TPROXY_MARK/$TPROXY_MARK" "lookup $TPROXY_TABLE" || tproxy_ok=0
   if [ "$tproxy_ok" -eq 0 ]; then
     # The whole preference is replaced: a rule of an earlier version (mark without mask) or
     # a missing one goes with the rest instead of failing on "file exists". 5220 underneath
-    # keeps the path closed while the two rules are swapped.
-    ip -4 rule del pref 5219 2>/dev/null || true
+    # keeps the path closed while the rules are swapped.
+    while ip -4 rule del pref 5219 2>/dev/null; do :; done
     for ifc in "$LAN_IF" "$CANARY_IF"; do
       ip -4 rule add pref 5219 iif "$ifc" fwmark "$TPROXY_MARK/$TPROXY_MARK" lookup $TPROXY_TABLE
     done
+    ip -4 rule add pref 5219 iif "$WAN_IF" to "$FAKE_IP_NET" fwmark "$TPROXY_MARK/$TPROXY_MARK" lookup $TPROXY_TABLE
   fi
   tun_route_if_up
 }
@@ -119,7 +123,11 @@ forwarding() {  # <0|1>
 }
 
 nic_offload() {
-  # Tailscale exit-node UDP GRO forwarding + 4-vCPU RPS/RFS on WAN_IF (best-effort).
+  # Tailscale exit-node UDP GRO forwarding, WAN fq qdisc (BBR pacing + per-flow fairness),
+  # and 4-vCPU RPS/RFS on WAN_IF (best-effort).
+  if command -v tc >/dev/null 2>&1; then
+    tc qdisc replace dev "$WAN_IF" root fq 2>/dev/null || true
+  fi
   if command -v ethtool >/dev/null 2>&1; then
     ethtool -K "$WAN_IF" rx-udp-gro-forwarding on rx-gro-list off 2>/dev/null || true
   fi
