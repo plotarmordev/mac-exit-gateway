@@ -46,7 +46,7 @@ If a download or sign-in is interrupted, just run `./setup.sh --stage desk-wifi`
 
 ### Step 2: Connect your iPhone or Mac
 
-Open the **Tailscale** app -> **Exit Node** -> select **exit-gateway** (keep **Allow Local Network Access** enabled). AI tools automatically route through clean US/JP/EU/TW nodes (excluding geo-blocked regions and keeping Google/Gemini off SG nodes).
+Open the **Tailscale** app -> **Exit Node** -> select **exit-gateway** (keep **Allow Local Network Access** enabled). AI tools automatically route through clean US/JP/EU/TW nodes (excluding geo-blocked regions and keeping Google/Gemini off SG nodes), while mainland China apps, Apple Maps China, `.cn` domains, and offline APNIC mainland China IPv4 ranges route `DIRECT` with domestic DoH so local services stay fast without leaking international traffic.
 
 ### Step 3: Move to Ethernet (final spot)
 
@@ -79,8 +79,22 @@ When you move the Mac mini next to your router, plug in the Ethernet cable and p
 
 Share a clean copy, never your own folder: `git archive --format=zip -o mac-exit-gateway.zip HEAD` (or a fresh download). Your `.env` and `rendered/` hold your subscription link and must not travel. Your friend runs `./setup.sh --stage desk-wifi` with their own link.
 
+## Optional local personal overlay
+
+To keep personal proxy groups, domain rules, or line-specific provider overrides (such as Hysteria2 bandwidth limits) outside git, place them in `~/.config/mac-exit-gateway/custom-proxies.yaml` (`chmod 700 ~/.config/mac-exit-gateway && chmod 600 ~/.config/mac-exit-gateway/custom-proxies.yaml`). `setup.sh` and `./nodes.sh reload` merge it automatically before `mihomo -t` validation, and ignore the folder silently when absent:
+
+```yaml
+# [proxy-groups]
+- name: My-Custom-Group
+  type: select
+  proxies: [EU-Auto, Auto-Fastest]
+
+# [rules-after-ai]
+- DOMAIN-SUFFIX,example.com,My-Custom-Group
+```
+
 ## Common questions
 
 - **Why does `ping` fail on my phone?** Normal — ICMP ping cannot be proxied without leaking your home IP, so the firewall blocks it on purpose.
 - **Why does a site or AI tool say my IP is blocked?** Run `./nodes.sh country JP` (or `./nodes.sh --group AI-Claude` / `AI-OpenAI` / `AI-Google`) to switch immediately.
-- **Technical details & optional personal overlays:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Technical details & full overlay reference:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -73,13 +73,14 @@ case ${SUBCMD:-} in
 import json, sys
 d = json.loads(sys.argv[1])
 order = ["EXIT", "AI-Claude", "AI-OpenAI", "AI-Google", "AI-Safe",
-         "Auto-Fastest", "US-Auto", "JP-Auto", "EU-Auto", "TW-Auto", "SG-Auto", "KR-Auto", "HK-Auto", "Manual-Pick"]
-for k in order:
-    if k not in d:
-        continue
+         "Auto-Fastest", "AI-Safe-Auto", "AI-Safe-NoSG",
+         "US-Auto", "JP-Auto", "EU-Auto", "TW-Auto", "SG-Auto", "KR-Auto", "HK-Auto", "Manual-Pick"]
+keys = [k for k in order if k in d] + sorted(k for k in d if k not in order)
+width = max((len(k) for k in keys), default=14)
+for k in keys:
     info = d[k]
     leak = "  [LEAK!]" if info.get("leak") else ""
-    print(f"  {k:<14} now={info.get('now') or '-':<18} nodes={info.get('count', 0)}{leak}")
+    print(f"  {k:<{width}} now={info.get('now') or '-':<18} nodes={info.get('count', 0)}{leak}")
 PY
     exit 0 ;;
   reload)
@@ -90,16 +91,18 @@ PY
     say "Applying rendered Mihomo config (updates gw-ctl, validates with mihomo -t, keeps cached provider, restarts only gw-mihomo)..."
     as_root mkdir -p "$VMHOST_HOME/meg-staging"
     as_root install -o "$VMHOST" -g "$VMHOST" -m 755 "$REPO/guest/gw-ctl" "$VMHOST_HOME/meg-staging/gw-ctl"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$REPO/guest/rules/cn-ip.txt" "$VMHOST_HOME/meg-staging/cn-ip.txt"
     as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
     applied=1
     { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
       && lima copy --backend=scp "$VMHOST_HOME/meg-staging/gw-ctl" "$VM:/var/tmp/meg/gw-ctl" \
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/cn-ip.txt" "$VM:/var/tmp/meg/cn-ip.txt" \
       && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml" \
       && gw install -o root -g root -m 755 /var/tmp/meg/gw-ctl /usr/local/bin/gw-ctl \
       && gw rm -rf /var/tmp/meg/gw-ctl; } || applied=0
     as_root rm -rf "$VMHOST_HOME/meg-staging"
     if (( applied )) && ! gw gw-ctl apply-config /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
-    (( applied )) || die "the rendered Mihomo config was not applied (previous config kept)"
+    (( applied )) || { gw rm -rf /var/tmp/meg/cn-ip.txt /var/tmp/meg/mihomo-config.yaml || true; die "the rendered Mihomo config was not applied (previous config kept)"; }
     n=$(gw gw-ctl wait 45 | tail -1) || warn "mihomo restarted, still loading nodes (check ./verify.sh in a moment)"
     [[ -n ${n:-} ]] && ok "Mihomo config reloaded and active ($n nodes loaded; zero VM reboot!)"
     exit 0 ;;
@@ -136,14 +139,21 @@ PY
     render_all
     say "Applying new subscription to Mihomo (validates config, restarts only gw-mihomo)..."
     as_root mkdir -p "$VMHOST_HOME/meg-staging"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 755 "$REPO/guest/gw-ctl" "$VMHOST_HOME/meg-staging/gw-ctl"
+    as_root install -o "$VMHOST" -g "$VMHOST" -m 644 "$REPO/guest/rules/cn-ip.txt" "$VMHOST_HOME/meg-staging/cn-ip.txt"
     as_root install -o "$VMHOST" -g "$VMHOST" -m 600 "$RENDERED/guest/mihomo-config.yaml" "$VMHOST_HOME/meg-staging/mihomo-config.yaml"
     # The staged copy holds the link: it is deleted whether or not it reached the VM.
     applied=1
     { gw install -d -m 700 -o "$VMHOST" /var/tmp/meg \
-      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml"; } || applied=0
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/gw-ctl" "$VM:/var/tmp/meg/gw-ctl" \
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/cn-ip.txt" "$VM:/var/tmp/meg/cn-ip.txt" \
+      && lima copy --backend=scp "$VMHOST_HOME/meg-staging/mihomo-config.yaml" "$VM:/var/tmp/meg/mihomo-config.yaml" \
+      && gw install -o root -g root -m 755 /var/tmp/meg/gw-ctl /usr/local/bin/gw-ctl \
+      && gw rm -rf /var/tmp/meg/gw-ctl; } || applied=0
     as_root rm -rf "$VMHOST_HOME/meg-staging"
     if (( applied )) && ! gw gw-ctl apply-sub /var/tmp/meg/mihomo-config.yaml >/dev/null; then applied=0; fi
     if (( ! applied )); then
+      gw rm -rf /var/tmp/meg/cn-ip.txt /var/tmp/meg/mihomo-config.yaml || true
       ENV_SUBSCRIPTION_URL=$old_sub
       render_all
       die "the new subscription was not applied: the VM did not take the file, or mihomo rejected it (previous config kept)"

@@ -30,6 +30,8 @@
 #                                            exist, or the load fails closed at boot.
 #   define TPROXY_PORT = 7893
 #   define PROXY_PORT  = 7890
+#   define DNS_PORT    = 1053                fake-IP DNS (host_fakeip_src on WAN_IF only)
+#   define FAKE_IP_NET = 198.18.0.0/16       mihomo fake-IP pool (must match gw.env)
 #   define TPROXY_MARK = 0x20                must match gw-policy.sh
 #   define CLAMP_MSS   = 1240                tailscale0 MTU 1280 - 40
 #
@@ -46,10 +48,20 @@ table inet gateway {
 			     172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
 	}
 
+	# Trusted local host / home LAN callers allowed to query fake-IP DNS (:1053) and send
+	# 198.18.0.0/16 fake-IP flows on WAN_IF (lima0). 192.168.105.1 covers vzNAT desk-wifi.
+	set host_fakeip_src {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { $HOME_LAN, 192.168.105.1 }
+	}
+
 	# ts-quic-block, ahead of TPROXY: QUIC (UDP/443) and IPv6 from clients
 	# get an immediate reject, so apps fall back to TCP/443 over IPv4 instead of timing out.
 	chain quic_block {
 		type filter hook prerouting priority mangle - 1; policy accept;
+		iifname $WAN_IF ip saddr @host_fakeip_src ip daddr $FAKE_IP_NET udp dport 443 counter reject comment "lan-fakeip-quic-reject"
 		iifname != { $LAN_IF, $CANARY_IF } accept
 		# Fast path: IPv4 TCP is never QUIC (UDP/443) and never IPv6; skip the fib lookup below.
 		meta nfproto ipv4 meta l4proto tcp accept
@@ -67,6 +79,9 @@ table inet gateway {
 
 	chain divert {
 		type filter hook prerouting priority mangle; policy accept;
+		# Strictly narrow host/LAN fake-IP TCP interception: only 198.18.0.0/16 from trusted
+		# local callers on WAN_IF; all other WAN_IF traffic is untouched (zero loop risk).
+		iifname $WAN_IF ip saddr @host_fakeip_src ip daddr $FAKE_IP_NET meta l4proto tcp tproxy ip to 127.0.0.1:$TPROXY_PORT meta mark set meta mark | $TPROXY_MARK accept comment "lan-fakeip-tproxy"
 		iifname != { $LAN_IF, $CANARY_IF } accept
 		tcp flags & syn == syn tcp option maxseg size > $CLAMP_MSS tcp option maxseg size set $CLAMP_MSS
 		# The gateway's own addresses (sshd, tailscaled peerapi) go to the input chain.
@@ -103,6 +118,7 @@ table inet gateway {
 		iifname $WAN_IF udp sport 67 udp dport 68 accept comment "DHCPv4"
 		iifname $WAN_IF udp dport 546 accept comment "DHCPv6"
 		iifname $WAN_IF ip saddr $HOME_LAN tcp dport { 22, $PROXY_PORT } accept comment "LAN admin SSH + proxy fast path"
+		iifname $WAN_IF ip saddr @host_fakeip_src meta l4proto { udp, tcp } th dport $DNS_PORT accept comment "LAN host fake-IP DNS"
 		# From the tailnet, only the gateway's own tailnet addresses exist (IPv4 and IPv6): its
 		# LAN address and every other listener stay unreachable. IPv6 SSH and PeerAPI to
 	# the gateway's own fd7a: address work, so the tailnet's DNS and file transfer keep working.
@@ -123,6 +139,7 @@ table inet gateway {
 		# mihomo's TUN. A UDP flow that was established through the TUN must not continue out
 		# the WAN via `main` if the policy rules vanish mid-flow (cross-family review finding).
 		iifname { $LAN_IF, $CANARY_IF } oifname != $TUN_IF counter reject with icmpx admin-prohibited comment "lan-unproxied-reject"
+		iifname $WAN_IF ip daddr $FAKE_IP_NET oifname != $TUN_IF counter reject with icmpx admin-prohibited comment "lan-fakeip-unproxied-reject"
 		icmp type destination-unreachable accept
 		icmpv6 type packet-too-big accept
 		ct state established,related accept
@@ -137,6 +154,8 @@ table inet gateway {
 		# traffic: they still pass (TUN -> client, second rule below).
 		iifname { $LAN_IF, $CANARY_IF } oifname $TUN_IF meta l4proto udp accept
 		iifname $TUN_IF oifname { $LAN_IF, $CANARY_IF } accept
+		iifname $WAN_IF ip saddr @host_fakeip_src ip daddr $FAKE_IP_NET oifname $TUN_IF meta l4proto udp accept comment "lan-fakeip-udp-to-tun"
+		iifname $TUN_IF oifname $WAN_IF ip saddr $FAKE_IP_NET ip daddr @host_fakeip_src accept comment "tun-to-lan-fakeip"
 		# A silent forward drop must leave evidence.
 		limit rate 10/minute log prefix "gw-fwd-drop: " level warn
 		counter drop comment "fwd-policy-drop"

@@ -61,13 +61,20 @@ case " $* " in
   *" rule add pref "*)
     f=$S/rule-${a[0]}-${a[4]}; ifc=${a[6]}
     if [[ -f $f ]] && grep -q " iif $ifc " "$f"; then echo "RTNETLINK answers: File exists" >&2; exit 2; fi
-    if [[ ${a[7]} == fwmark ]]; then
+    if [[ ${a[7]} == to && ${a[9]} == fwmark ]]; then
+      if [[ ${IP_ORDER:-} == iif-first ]]; then line="${a[4]}:	from all to ${a[8]} iif $ifc fwmark ${a[10]} lookup ${a[12]}"
+      else line="${a[4]}:	from all to ${a[8]} fwmark ${a[10]} iif $ifc lookup ${a[12]}"; fi
+    elif [[ ${a[7]} == to ]]; then
+      line="${a[4]}:	from all to ${a[8]} iif $ifc lookup ${a[10]}"
+    elif [[ ${a[7]} == fwmark ]]; then
       if [[ ${IP_ORDER:-} == iif-first ]]; then line="${a[4]}:	from all iif $ifc fwmark ${a[8]} lookup ${a[10]}"
       else line="${a[4]}:	from all fwmark ${a[8]} iif $ifc lookup ${a[10]}"; fi
     else line="${a[4]}:	from all iif $ifc lookup ${a[8]}"; fi
     echo "$line" >> "$f"; echo "rule-add ${a[0]} ${a[4]} $ifc" >> "$S/calls"; exit 0 ;;
   *" rule del pref "*)
-    rm -f "$S/rule-${a[0]}-${a[4]}"; echo "rule-del ${a[0]} ${a[4]}" >> "$S/calls"; exit 0 ;;
+    f=$S/rule-${a[0]}-${a[4]}
+    if [[ -f $f ]]; then rm -f "$f"; echo "rule-del ${a[0]} ${a[4]}" >> "$S/calls"; exit 0; fi
+    exit 2 ;;
   *" link show "*)
     if [[ ${a[0]} == -n ]]; then [[ -e $S/peer-${a[1]}-${a[4]} ]]
     else name=${a[@]: -1}; [[ $name != Meta && -e $S/link-$name ]]; fi
@@ -91,28 +98,30 @@ wipe_rules() { rm -f "$TMP/state"/rule-* "$TMP/state/calls"; }
 o=$(lab)
 check "first start (--lab): rules, canary links, forwarding on" "$o" "rc=0"
 check_not "first start: no kernel refusal" "$o" "File exists"
-check "first start adds exactly the six policy rules (2 interfaces x 5220 v4+v6, 2 x 5219)" "n=$(count rule-add)" "n=6"
-check "both TPROXY rules carry the mask" "n=$(r5219 | grep -c 'fwmark 0x20/0x20')" "n=2"
+check "first start adds exactly the eight policy rules (2 interfaces x 5220 v4+v6, 1 x 5220 WAN fake-IP, 3 x 5219)" "n=$(count rule-add)" "n=8"
+check "all three TPROXY rules carry the mask" "n=$(r5219 | grep -c 'fwmark 0x20/0x20')" "n=3"
+check "WAN TPROXY rule is strictly scoped to 198.18.0.0/16" "$(r5219)" "to 198.18.0.0/16"
+check "WAN 5220 fail-closed/TUN rule is strictly scoped to 198.18.0.0/16" "$(cat "$TMP/state/rule--4-5220" 2>/dev/null)" "to 198.18.0.0/16"
 o=$(lab)
-check "second start adds nothing (was: 'file exists' on the TPROXY rule)" "n=$(count rule-add)|$o" "n=6|rc=0"
+check "second start adds nothing (was: 'file exists' on the TPROXY rule)" "n=$(count rule-add)|$o" "n=8|rc=0"
 check_not "second start: no kernel refusal" "$o" "File exists"
 check "both canary veths are kept on a second start, none rebuilt" "n=$(count link-add)" "n=2"
 
 wipe_rules; export IP_ORDER=iif-first
 o=$(lab); o="$o $(lab)"
-check "rules that 'ip rule show' prints with iif before fwmark are recognised too" "n=$(count rule-add)|$o" "n=6|rc=0"
+check "rules that 'ip rule show' prints with iif before fwmark are recognised too" "n=$(count rule-add)|$o" "n=8|rc=0"
 unset IP_ORDER
 
 wipe_rules
 printf '5219:\tfrom all iif tailscale0 fwmark 0x20 lookup 2023\n' > "$TMP/state/rule--4-5219"
 o=$(lab)
-check "a v2 TPROXY rule (mark without mask) is replaced, never duplicated" "n=$(count rule-add)|$o" "n=6|rc=0"
-check "after it exactly the two v3 rules are left" "n=$(r5219 | grep -c 'fwmark 0x20/0x20'), total $(r5219 | grep -c .)" "n=2, total 2"
+check "a v2 TPROXY rule (mark without mask) is replaced, never duplicated" "n=$(count rule-add)|$o" "n=8|rc=0"
+check "after it exactly the three v3 rules are left" "n=$(r5219 | grep -c 'fwmark 0x20/0x20'), total $(r5219 | grep -c .)" "n=3, total 3"
 
 wipe_rules
-printf '5219:\tfrom all fwmark 0x20/0x20 iif tailscale0 [detached] lookup 2023\n5219:\tfrom all fwmark 0x20/0x20 iif gwk0 [detached] lookup 2023\n' > "$TMP/state/rule--4-5219"
+printf '5219:\tfrom all fwmark 0x20/0x20 iif tailscale0 [detached] lookup 2023\n5219:\tfrom all fwmark 0x20/0x20 iif gwk0 [detached] lookup 2023\n5219:\tfrom all to 198.18.0.0/16 fwmark 0x20/0x20 iif lima0 [detached] lookup 2023\n' > "$TMP/state/rule--4-5219"
 o=$(lab)
-check "rules for an interface that does not exist yet (boot, before tailscaled) are kept" "n=$(count rule-add)|$o" "n=4|rc=0"
+check "rules for an interface that does not exist yet (boot, before tailscaled) are kept" "n=$(count rule-add)|$o" "n=5|rc=0"
 
 rm -f "$TMP/state/peer-gwk-k1" "$TMP/state/calls"   # the netns end of the client veth is gone
 o=$(lab)

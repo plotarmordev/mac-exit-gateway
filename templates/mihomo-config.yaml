@@ -22,18 +22,19 @@ secret: {{CONTROLLER_SECRET}}
 find-process-mode: "off"
 geo-auto-update: false
 tcp-concurrent: true        # parallel multi-IP Happy Eyeballs dial (avoids 5s dead-IP stalls)
-unified-delay: true
+unified-delay: false        # measure real cold-connect + TLS TTFB so 0-RTT multiplexed Hysteria2 beats slow-handshake VLESS TCP
 keep-alive-idle: 15         # keeps NAT/ISP mappings alive across quiet AI-agent SSE thinking pauses
 keep-alive-interval: 15
 
 profile:
   store-selected: true      # selected country/node survives a mihomo restart
-  store-fake-ip: true       # fake-IP answers survive a restart: cached 198.18.x.y addresses keep working
+  store-fake-ip: true       # persist fake-IP mappings across reloads so unsniffed protocols (SSH/IMAP) never misroute
 
 dns:
   enable: true
-  listen: 127.0.0.1:1053    # the guest's own resolver (systemd-resolved forwards here)
+  listen: 0.0.0.0:1053      # loopback (systemd-resolved) + LAN host fake-IP DNS (nftables restricts to host_fakeip_src)
   ipv6: false
+  prefer-h3: false          # keep internal DoH on persistent HTTP/2 TCP (avoids ISP UDP/443 throttling)
   cache-algorithm: arc      # adaptive replacement cache cuts repeated DNS tail latency
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16      # = FAKE_IP_NET in /etc/gw/gw.env
@@ -59,22 +60,176 @@ dns:
   nameserver:                       # IP-literal DoH: prevents plaintext DNS bootstrap hijacking
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
-  nameserver-policy:                # NTP & Tailscale names resolved directly via CN-reachable IP-literal DoH
-    "+.pool.ntp.org": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "+.ntp.org": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "ntp.ubuntu.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "ntp-bootstrap.ubuntu.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "time.cloudflare.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "+.tailscale.com": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
-    "+.tailscale.io": [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+  nameserver-policy:                # NTP, Tailscale, Apple Maps CN & CN apps resolved directly via CN-reachable IP-literal DoH
+    "+.pool.ntp.org": &cn_doh [https://223.5.5.5/dns-query, https://120.53.53.53/dns-query]
+    "+.ntp.org": *cn_doh
+    "ntp.ubuntu.com": *cn_doh
+    "ntp-bootstrap.ubuntu.com": *cn_doh
+    "time.cloudflare.com": *cn_doh
+    "+.tailscale.com": *cn_doh
+    "+.tailscale.io": *cn_doh
+    # Apple Maps China / Find My / AutoNavi
+    "+.ls.apple.com": *cn_doh
+    "gs-loc.apple.com": *cn_doh
+    "gs-loc-cn.apple.com": *cn_doh
+    "+.apple-mapkit.com": *cn_doh
+    "maps.apple.com": *cn_doh
+    "+.autonavi.com": *cn_doh
+    "+.amap.com": *cn_doh
+    # Xianyu / Alibaba / Taobao / Alipay / Cainiao / Ele.me
+    "+.goofish.com": *cn_doh
+    "+.idlefish.com": *cn_doh
+    "+.xianyu.mobi": *cn_doh
+    "+.xianyuso.com": *cn_doh
+    "+.taobao.com": *cn_doh
+    "+.tmall.com": *cn_doh
+    "+.tbcache.com": *cn_doh
+    "+.taobaocdn.com": *cn_doh
+    "+.alicdn.com": *cn_doh
+    "+.alicdn.net": *cn_doh
+    "+.alibaba.com": *cn_doh
+    "+.1688.com": *cn_doh
+    "+.alibabausercontent.com": *cn_doh
+    "+.aliapp.org": *cn_doh
+    "+.alimg.com": *cn_doh
+    "+.mmstat.com": *cn_doh
+    "+.tanx.com": *cn_doh
+    "+.umeng.com": *cn_doh
+    "+.umengcloud.com": *cn_doh
+    "+.effirst.com": *cn_doh
+    "+.emas-poc.com": *cn_doh
+    "+.aliyun.com": *cn_doh
+    "+.oss-cn-hangzhou.aliyuncs.com": *cn_doh
+    "+.oss-cn-shanghai.aliyuncs.com": *cn_doh
+    "+.oss-cn-beijing.aliyuncs.com": *cn_doh
+    "+.oss-cn-shenzhen.aliyuncs.com": *cn_doh
+    "+.oss-cn-guangzhou.aliyuncs.com": *cn_doh
+    "+.oss-cn-chengdu.aliyuncs.com": *cn_doh
+    "+.oss-cn-qingdao.aliyuncs.com": *cn_doh
+    "+.oss-cn-zhangjiakou.aliyuncs.com": *cn_doh
+    "+.oss-cn-nanjing.aliyuncs.com": *cn_doh
+    "+.cn-hangzhou.log.aliyuncs.com": *cn_doh
+    "+.cn-shanghai.log.aliyuncs.com": *cn_doh
+    "+.cn-beijing.log.aliyuncs.com": *cn_doh
+    "+.cn-shenzhen.log.aliyuncs.com": *cn_doh
+    "dashscope.aliyuncs.com": *cn_doh
+    "+.aliyundrive.com": *cn_doh
+    "+.alipan.com": *cn_doh
+    "+.alipay.com": *cn_doh
+    "+.alipayobjects.com": *cn_doh
+    "+.alipaydns.com": *cn_doh
+    "+.cainiao.com": *cn_doh
+    "+.ele.me": *cn_doh
+    "+.elemecdn.com": *cn_doh
+    "+.ucweb.com": *cn_doh
+    "+.dingtalk.com": *cn_doh
+    # Dianping / Meituan / Maoyan
+    "+.dianping.com": *cn_doh
+    "+.dpfile.com": *cn_doh
+    "+.51ping.com": *cn_doh
+    "+.meituan.com": *cn_doh
+    "+.meituan.net": *cn_doh
+    "+.sankuai.com": *cn_doh
+    "+.maoyan.com": *cn_doh
+    # WeChat / Tencent / QQ (includes wechat.com & weixin.com used by iOS/macOS MARS/MMTLS)
+    "+.qq.com": *cn_doh
+    "+.wechat.com": *cn_doh
+    "+.weixin.com": *cn_doh
+    "+.servicewechat.com": *cn_doh
+    "+.wechatpay.com": *cn_doh
+    "+.tenpay.com": *cn_doh
+    "+.gtimg.com": *cn_doh
+    "+.myqcloud.com": *cn_doh
+    "+.tencent.com": *cn_doh
+    "+.tencent-cloud.net": *cn_doh
+    "+.qcloud.com": *cn_doh
+    "+.weixinbridge.com": *cn_doh
+    # Xiaohongshu / RED (mainland; international rednote.com stays proxied)
+    "+.xiaohongshu.com": *cn_doh
+    "+.xhscdn.com": *cn_doh
+    "+.xhscdn.net": *cn_doh
+    # JD / Pinduoduo / Dewu / Vipshop / Suning (mainland; international poizon.com stays proxied)
+    "+.jd.com": *cn_doh
+    "+.360buyimg.com": *cn_doh
+    "+.360buy.com": *cn_doh
+    "+.jd.hk": *cn_doh
+    "+.jcloudcs.com": *cn_doh
+    "+.jdcloud.com": *cn_doh
+    "+.pinduoduo.com": *cn_doh
+    "+.pddpic.com": *cn_doh
+    "+.yangkeduo.com": *cn_doh
+    "+.dewu.com": *cn_doh
+    "+.shizhuang-inc.com": *cn_doh
+    "+.vip.com": *cn_doh
+    "+.vipstatic.com": *cn_doh
+    "+.suning.com": *cn_doh
+    # Douyin / ByteDance CN (mainland only; international tiktok/capcut/larksuite stay proxied)
+    "+.douyin.com": *cn_doh
+    "+.douyinpic.com": *cn_doh
+    "+.douyinstatic.com": *cn_doh
+    "+.douyinvod.com": *cn_doh
+    "+.iesdouyin.com": *cn_doh
+    "+.amemv.com": *cn_doh
+    "+.snssdk.com": *cn_doh
+    "+.byteimg.com": *cn_doh
+    "+.bytednsdoc.com": *cn_doh
+    "+.pstatp.com": *cn_doh
+    "+.ixigua.com": *cn_doh
+    "+.toutiao.com": *cn_doh
+    "+.jianying.com": *cn_doh
+    "+.volces.com": *cn_doh
+    "+.volcengine.com": *cn_doh
+    # Bilibili / NetEase / Kuaishou / Weibo / Zhihu / Baidu
+    "+.bilibili.com": *cn_doh
+    "+.bilivideo.com": *cn_doh
+    "+.hdslb.com": *cn_doh
+    "+.biliapi.net": *cn_doh
+    "+.biliapi.com": *cn_doh
+    "+.163.com": *cn_doh
+    "+.126.net": *cn_doh
+    "+.127.net": *cn_doh
+    "+.netease.com": *cn_doh
+    "+.kuaishou.com": *cn_doh
+    "+.yximgs.com": *cn_doh
+    "+.gifshow.com": *cn_doh
+    "+.weibo.com": *cn_doh
+    "+.zhihu.com": *cn_doh
+    "+.zhimg.com": *cn_doh
+    "+.baidu.com": *cn_doh
+    "+.bdstatic.com": *cn_doh
+    "+.baidubce.com": *cn_doh
+    "+.bdimg.com": *cn_doh
+    # Travel / Mobility / Delivery / Banks (mainland; international didiglobal.com stays proxied)
+    "+.didichuxing.com": *cn_doh
+    "+.xiaojukeji.com": *cn_doh
+    "+.udache.com": *cn_doh
+    "+.ctrip.com": *cn_doh
+    "+.tripcdn.com": *cn_doh
+    "+.qunar.com": *cn_doh
+    "+.fliggy.com": *cn_doh
+    "+.sf-express.com": *cn_doh
+    "+.95516.com": *cn_doh
+    "+.unionpay.com": *cn_doh
+    "+.ccb.com": *cn_doh
+    "+.cmbchina.com": *cn_doh
+    "+.abchina.com": *cn_doh
+    "+.bankcomm.com": *cn_doh
+    # All mainland .cn domains (.cn, .com.cn, .net.cn, .org.cn, etc.)
+    "+.cn": *cn_doh
+    # OVERLAY:DNS_POLICY
 
 sniffer:                    # TLS SNI / HTTP Host of connections to fake IPs: domain rules apply
   enable: true
   force-dns-mapping: true
   parse-pure-ip: true
+  override-destination: true
   sniff:
     TLS: { ports: [443, 8443] }
     HTTP: { ports: [80, 8080-8880] }
+  skip-domain:              # WeChat binary MMTLS (:80/:443/:8080) carries no TLS SNI / HTTP Host
+    - "+.weixin.qq.com"
+    - "+.wechat.com"
+    - "+.weixin.com"
 
 tun:                        # exit-node UDP, DNS hijack, and guest fake-IP flows. Exit-node TCP
   enable: true              # uses kernel TPROXY (:7893), never the TUN.
@@ -101,17 +256,20 @@ proxy-providers:
     proxy: DIRECT           # fetched directly, not through a node
     path: ./providers/subscription.yaml   # cached locally: survives provider outages on restart
     interval: 14400         # refresh every 4 hours
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe)"
     header:
       User-Agent: ["mihomo/1.19.34"]      # ensures providers serve Clash YAML, not V2Ray base64
     health-check:
       enable: true
-      url: http://www.gstatic.com/generate_204
-      interval: 180
+      url: https://www.gstatic.com/generate_204
+      expected-status: "204"
+      interval: 45
       timeout: 3000
       lazy: false
     override:
       udp: true             # exit-node UDP (calls, games, WebRTC) needs UDP on every node
       client-fingerprint: chrome
+      # OVERLAY:PROVIDER_OVERRIDE
 
 proxy-groups:
   # Primary exit (starts on Auto-Fastest, never on an info banner or geo-blocked node #1).
@@ -131,7 +289,7 @@ proxy-groups:
       - Manual-Pick
 
   # ---- Dedicated AI-safe routing groups (url-test: a degraded-but-alive node is demoted ----
-  # ---- within one interval; the 80ms tolerance keeps flap minimal without gluing to slow) ----
+  # ---- within one interval; 200ms tolerance prevents evening jitter flapping & IP jumps) --
   - name: AI-Claude
     type: select
     proxies:
@@ -145,11 +303,13 @@ proxy-groups:
 
   - name: AI-Claude-Auto
     type: url-test
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
-    lazy: false
+    max-failed-times: 2
+    lazy: true
     proxies:
       - US-Auto
       - JP-Auto
@@ -169,11 +329,13 @@ proxy-groups:
 
   - name: AI-OpenAI-Auto
     type: url-test
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
-    lazy: false
+    max-failed-times: 2
+    lazy: true
     proxies:
       - US-Auto
       - JP-Auto
@@ -196,10 +358,12 @@ proxy-groups:
   - name: AI-Google-Auto
     type: url-test
     url: https://www.gstatic.com/generate_204
-    interval: 180
-    tolerance: 80
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
-    lazy: false
+    max-failed-times: 2
+    lazy: true
     proxies:
       - AI-Safe-NoSG
 
@@ -215,77 +379,89 @@ proxy-groups:
 
   # ---- Filtered country & smart pools (empty-fallback: REJECT prevents COMPATIBLE/DIRECT leak) ----
   # Excludes geo-blocked regions (HK/CN/MO/RU/BY/KP/IR/SY/CU, including HK01/CN_02 style names)
-  # so default EXIT never flips to HK/CN. Users who want HK can pick HK-Auto via `./nodes.sh country HK`.
+  # plus heavily oversold 0.01x and CTCU-only transit nodes so default EXIT never flips to lossy
+  # or geo-blocked nodes. Users who want HK or 0.01x can pick HK-Auto or Manual-Pick via `./nodes.sh`.
   - name: Auto-Fastest
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|\\|0\\.01x(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
+    max-failed-times: 2
     lazy: false
 
   - name: AI-Safe-Auto
     type: url-test
     use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
-    empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
-    timeout: 3000
-    lazy: false
-
-  # Excludes SG/HK/CN/MO/RU/etc. plus shared streaming-unlock (流媒体) and shared CTCU-only
-  # transit tags whose egress blocks are CN-flagged ("送中") in Google's AI eligibility DB.
-  - name: AI-Safe-NoSG
-    type: url-test
-    use: [subscription]
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|流媒体|\\|CTCU(\\||$)|🇸🇬|新加坡|狮城|Singapore|(^|[^a-z])(SG|SGP|SIN)([^a-z]|$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|\\|CTCU(\\||$)|\\|0\\.01x(\\||$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
     empty-fallback: REJECT
     url: https://www.gstatic.com/generate_204
     expected-status: "204"
-    interval: 180
-    tolerance: 80
+    interval: 45
+    tolerance: 200
     timeout: 3000
+    max-failed-times: 2
+    lazy: false
+
+  # Excludes SG/HK/CN/MO/RU/etc. plus shared streaming-unlock (流媒体) and shared CTCU-only
+  # transit pools whose IPs Google frequently re-geolocates as CN/unsupported for Gemini/AI.
+  - name: AI-Safe-NoSG
+    type: url-test
+    use: [subscription]
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|网址|域名|客服|通知|维护|Expire|Traffic|Reset|Notice|Subscribe|流媒体|\\|CTCU(\\||$)|\\|0\\.01x(\\||$)|🇸🇬|新加坡|狮城|Singapore|(^|[^a-z])(SG|SGP|SIN)([^a-z]|$)|🇭🇰|香港|Hong.?Kong|(^|[^a-z])(HK|HKG|HKT|HKBN|HKIX)([^a-z]|$)|🇨🇳|中国|China|(^|[^a-z])CN([^a-z]|$)|🇲🇴|澳门|Macau|Macao|(^|[^a-z])MO([^a-z]|$)|🇷🇺|俄罗斯|Russia|(^|[^a-z])RU([^a-z]|$)|🇧🇾|白俄|Belarus|(^|[^a-z])BY([^a-z]|$)|🇰🇵|朝鲜|(^|[^a-z])KP([^a-z]|$)|🇮🇷|伊朗|Iran|(^|[^a-z])IR([^a-z]|$)|🇸🇾|叙利亚|(^|[^a-z])SY([^a-z]|$)|🇨🇺|古巴|(^|[^a-z])CU([^a-z]|$))"
+    empty-fallback: REJECT
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
+    timeout: 3000
+    max-failed-times: 2
     lazy: false
 
   - name: US-Auto
     type: url-test
     use: [subscription]
     filter: "(?i)(🇺🇸|美国|United.?States|\\bUSA?\\b|Los.?Angeles|San.?Jose|Seattle|Silicon|Dallas|Chicago|New.?York|Miami|Ashburn|Phoenix|Oregon|Virginia)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$)|\\|0\\.01x(\\||$))"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
-    lazy: false
+    max-failed-times: 2
+    lazy: true
 
   - name: JP-Auto
     type: url-test
     use: [subscription]
     filter: "(?i)(🇯🇵|日本|Japan|\\bJP\\b|Tokyo|Osaka|东京|大阪)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$)|\\|0\\.01x(\\||$))"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
-    lazy: false
+    max-failed-times: 2
+    lazy: true
 
   - name: EU-Auto
     type: url-test
     use: [subscription]
-    filter: "(?i)(🇬🇧|英国|\\bUK\\b|United.?Kingdom|London|伦敦|🇩🇪|德国|Germany|\\bDE\\b|Frankfurt|法兰克福|🇫🇷|法国|France|\\bFR\\b|Paris|巴黎|🇳🇱|荷兰|Netherlands|\\bNL\\b|Amsterdam|阿姆斯特丹|🇪🇺|欧洲|Europe|🇨🇭|瑞士|Switzerland|\\bCH\\b|🇸🇪|瑞典|Sweden|🇫🇮|芬兰|Finland|🇪🇸|西班牙|Spain|🇵🇱|波兰|Poland|🇮🇪|爱尔兰|Ireland)"
-    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$))"
+    filter: "(?i)(🇮🇹|意大利|(^|[^a-z])(Italy|Milano?|Roma|Rome|IT|ITA|MXP|FCO)([^a-z]|$)|🇬🇧|英国|\\bUK\\b|United.?Kingdom|London|伦敦|🇩🇪|德国|Germany|\\bDE\\b|Frankfurt|法兰克福|🇫🇷|法国|France|\\bFR\\b|Paris|巴黎|🇳🇱|荷兰|Netherlands|\\bNL\\b|Amsterdam|阿姆斯特丹|🇪🇺|欧洲|Europe|🇨🇭|瑞士|Switzerland|\\bCH\\b|🇸🇪|瑞典|Sweden|🇫🇮|芬兰|Finland|🇪🇸|西班牙|Spain|🇵🇱|波兰|Poland|🇮🇪|爱尔兰|Ireland)"
+    exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice|\\|CTCU(\\||$)|\\|0\\.01x(\\||$))"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 200
     timeout: 3000
+    max-failed-times: 2
     lazy: false
 
   - name: TW-Auto
@@ -294,10 +470,12 @@ proxy-groups:
     filter: "(?i)(🇹🇼|台湾|Taiwan|\\bTW\\b|Taipei|台北|新北|台中|高雄)"
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 150
     timeout: 3000
+    max-failed-times: 2
     lazy: true
 
   - name: SG-Auto
@@ -306,10 +484,12 @@ proxy-groups:
     filter: "(?i)(🇸🇬|新加坡|狮城|Singapore|\\bSG\\b)"
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 150
     timeout: 3000
+    max-failed-times: 2
     lazy: true
 
   - name: KR-Auto
@@ -318,10 +498,12 @@ proxy-groups:
     filter: "(?i)(🇰🇷|韩国|Korea|\\bKR\\b|Seoul|首尔)"
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 150
     timeout: 3000
+    max-failed-times: 2
     lazy: true
 
   - name: HK-Auto
@@ -330,10 +512,12 @@ proxy-groups:
     filter: "(?i)(🇭🇰|香港|Hong.?Kong|\\bHK\\b)"
     exclude-filter: "(?i)(剩余|流量|过期|到期|官网|重置|套餐|Expire|Traffic|Reset|Notice)"
     empty-fallback: REJECT
-    url: https://cp.cloudflare.com/generate_204
-    interval: 180
-    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    expected-status: "204"
+    interval: 45
+    tolerance: 150
     timeout: 3000
+    max-failed-times: 2
     lazy: true
 
   - name: Manual-Pick
@@ -343,6 +527,13 @@ proxy-groups:
     empty-fallback: REJECT
 
 # OVERLAY:GROUPS
+
+rule-providers:
+  cn_ip:
+    type: file
+    behavior: ipcidr
+    format: text
+    path: ./rules/cn-ip.txt
 
 rules:
   # 1. gw-watch canary isolation (must stay first)
@@ -384,7 +575,8 @@ rules:
 
   # 5. Google Gemini / AI Studio / Antigravity (includes Google OAuth + all googleapis.com /
   #    google.com / google.dev / .google surfaces so token, webchannel, AICode, and API share IP;
-  #    gstatic.com stays on EXIT so generate_204 probes continue exercising EXIT directly).
+  #    gstatic.com and consumer YouTube stay on EXIT so generate_204 probes exercise EXIT directly
+  #    and youtube.com shares the same fast egress IP as googlevideo.com / ytimg.com).
   - DOMAIN,generativelanguage.googleapis.com,AI-Google
   - DOMAIN,cloudcode-pa.googleapis.com,AI-Google
   - DOMAIN,daily-cloudcode-pa.googleapis.com,AI-Google
@@ -407,8 +599,6 @@ rules:
   - DOMAIN-SUFFIX,google.com,AI-Google
   - DOMAIN-SUFFIX,google.dev,AI-Google
   - DOMAIN-SUFFIX,google,AI-Google
-  - DOMAIN-SUFFIX,youtube.com,AI-Google
-  - DOMAIN-SUFFIX,youtu.be,AI-Google
 
   # 6. Dev & AI IDE backends (keep off geo-blocked regions)
   - DOMAIN-SUFFIX,cursor.sh,AI-Claude
@@ -418,5 +608,171 @@ rules:
   - DOMAIN-SUFFIX,github.com,AI-Safe
   - DOMAIN-SUFFIX,githubusercontent.com,AI-Safe
   - DOMAIN-SUFFIX,githubassets.com,AI-Safe
+
+# OVERLAY:RULES_AFTER_AI
+
+  # 7. Apple Maps China / Find My / AutoNavi (DIRECT: overseas proxy nodes drop CN-hosted
+  #    *-cn-ssl.ls.apple.com, gs-loc-cn.apple.com, and AutoNavi/Amap tile & shift servers,
+  #    and geod needs CN GeoIP on ls.apple.com to load the China vector map manifest).
+  - DOMAIN-SUFFIX,ls.apple.com,DIRECT
+  - DOMAIN,gs-loc.apple.com,DIRECT
+  - DOMAIN,gs-loc-cn.apple.com,DIRECT
+  - DOMAIN-SUFFIX,apple-mapkit.com,DIRECT
+  - DOMAIN,maps.apple.com,DIRECT
+  - DOMAIN-SUFFIX,autonavi.com,DIRECT
+  - DOMAIN-SUFFIX,amap.com,DIRECT
+
+  # 8. Chinese Apps & Domestic Services (DIRECT + domestic CN DoH in nameserver-policy above).
+  #    Placed after AI-* / dev proxy rules and before MATCH,EXIT; strictly offline-deterministic
+  #    (no external GeoIP/GeoSite DB download required). International counterparts (tiktok.com,
+  #    capcut.com, larksuite.com, rednote.com, poizon.com, didiglobal.com) stay proxied.
+  # 8a. Xianyu / Alibaba / Taobao / Tmall / Alipay / Cainiao / Ele.me
+  - DOMAIN-SUFFIX,goofish.com,DIRECT
+  - DOMAIN-SUFFIX,idlefish.com,DIRECT
+  - DOMAIN-SUFFIX,xianyu.mobi,DIRECT
+  - DOMAIN-SUFFIX,xianyuso.com,DIRECT
+  - DOMAIN-SUFFIX,taobao.com,DIRECT
+  - DOMAIN-SUFFIX,tmall.com,DIRECT
+  - DOMAIN-SUFFIX,tbcache.com,DIRECT
+  - DOMAIN-SUFFIX,taobaocdn.com,DIRECT
+  - DOMAIN-SUFFIX,alicdn.com,DIRECT
+  - DOMAIN-SUFFIX,alicdn.net,DIRECT
+  - DOMAIN-SUFFIX,alibaba.com,DIRECT
+  - DOMAIN-SUFFIX,1688.com,DIRECT
+  - DOMAIN-SUFFIX,alibabausercontent.com,DIRECT
+  - DOMAIN-SUFFIX,aliapp.org,DIRECT
+  - DOMAIN-SUFFIX,alimg.com,DIRECT
+  - DOMAIN-SUFFIX,mmstat.com,DIRECT
+  - DOMAIN-SUFFIX,tanx.com,DIRECT
+  - DOMAIN-SUFFIX,umeng.com,DIRECT
+  - DOMAIN-SUFFIX,umengcloud.com,DIRECT
+  - DOMAIN-SUFFIX,effirst.com,DIRECT
+  - DOMAIN-SUFFIX,emas-poc.com,DIRECT
+  - DOMAIN-SUFFIX,aliyun.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-hangzhou.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-shanghai.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-beijing.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-shenzhen.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-guangzhou.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-chengdu.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-qingdao.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-zhangjiakou.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,oss-cn-nanjing.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,cn-hangzhou.log.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,cn-shanghai.log.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,cn-beijing.log.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,cn-shenzhen.log.aliyuncs.com,DIRECT
+  - DOMAIN,dashscope.aliyuncs.com,DIRECT
+  - DOMAIN-SUFFIX,aliyundrive.com,DIRECT
+  - DOMAIN-SUFFIX,alipan.com,DIRECT
+  - DOMAIN-SUFFIX,alipay.com,DIRECT
+  - DOMAIN-SUFFIX,alipayobjects.com,DIRECT
+  - DOMAIN-SUFFIX,alipaydns.com,DIRECT
+  - DOMAIN-SUFFIX,cainiao.com,DIRECT
+  - DOMAIN-SUFFIX,ele.me,DIRECT
+  - DOMAIN-SUFFIX,elemecdn.com,DIRECT
+  - DOMAIN-SUFFIX,ucweb.com,DIRECT
+  - DOMAIN-SUFFIX,dingtalk.com,DIRECT
+  # 8b. Dianping / Meituan / Maoyan
+  - DOMAIN-SUFFIX,dianping.com,DIRECT
+  - DOMAIN-SUFFIX,dpfile.com,DIRECT
+  - DOMAIN-SUFFIX,51ping.com,DIRECT
+  - DOMAIN-SUFFIX,meituan.com,DIRECT
+  - DOMAIN-SUFFIX,meituan.net,DIRECT
+  - DOMAIN-SUFFIX,sankuai.com,DIRECT
+  - DOMAIN-SUFFIX,maoyan.com,DIRECT
+  # 8c. WeChat / Tencent / QQ (includes wechat.com & weixin.com for iOS/macOS MARS/MMTLS sync)
+  - DOMAIN-SUFFIX,qq.com,DIRECT
+  - DOMAIN-SUFFIX,wechat.com,DIRECT
+  - DOMAIN-SUFFIX,weixin.com,DIRECT
+  - DOMAIN-SUFFIX,servicewechat.com,DIRECT
+  - DOMAIN-SUFFIX,wechatpay.com,DIRECT
+  - DOMAIN-SUFFIX,tenpay.com,DIRECT
+  - DOMAIN-SUFFIX,gtimg.com,DIRECT
+  - DOMAIN-SUFFIX,myqcloud.com,DIRECT
+  - DOMAIN-SUFFIX,tencent.com,DIRECT
+  - DOMAIN-SUFFIX,tencent-cloud.net,DIRECT
+  - DOMAIN-SUFFIX,qcloud.com,DIRECT
+  - DOMAIN-SUFFIX,weixinbridge.com,DIRECT
+  # 8d. Xiaohongshu / RED (mainland; international rednote.com stays proxied)
+  - DOMAIN-SUFFIX,xiaohongshu.com,DIRECT
+  - DOMAIN-SUFFIX,xhscdn.com,DIRECT
+  - DOMAIN-SUFFIX,xhscdn.net,DIRECT
+  # 8e. JD / Pinduoduo / Dewu / Vipshop / Suning (mainland; international poizon.com stays proxied)
+  - DOMAIN-SUFFIX,jd.com,DIRECT
+  - DOMAIN-SUFFIX,360buyimg.com,DIRECT
+  - DOMAIN-SUFFIX,360buy.com,DIRECT
+  - DOMAIN-SUFFIX,jd.hk,DIRECT
+  - DOMAIN-SUFFIX,jcloudcs.com,DIRECT
+  - DOMAIN-SUFFIX,jdcloud.com,DIRECT
+  - DOMAIN-SUFFIX,pinduoduo.com,DIRECT
+  - DOMAIN-SUFFIX,pddpic.com,DIRECT
+  - DOMAIN-SUFFIX,yangkeduo.com,DIRECT
+  - DOMAIN-SUFFIX,dewu.com,DIRECT
+  - DOMAIN-SUFFIX,shizhuang-inc.com,DIRECT
+  - DOMAIN-SUFFIX,vip.com,DIRECT
+  - DOMAIN-SUFFIX,vipstatic.com,DIRECT
+  - DOMAIN-SUFFIX,suning.com,DIRECT
+  # 8f. Douyin / ByteDance CN (mainland only; international tiktok/capcut/larksuite stay proxied)
+  - DOMAIN-SUFFIX,douyin.com,DIRECT
+  - DOMAIN-SUFFIX,douyinpic.com,DIRECT
+  - DOMAIN-SUFFIX,douyinstatic.com,DIRECT
+  - DOMAIN-SUFFIX,douyinvod.com,DIRECT
+  - DOMAIN-SUFFIX,iesdouyin.com,DIRECT
+  - DOMAIN-SUFFIX,amemv.com,DIRECT
+  - DOMAIN-SUFFIX,snssdk.com,DIRECT
+  - DOMAIN-SUFFIX,byteimg.com,DIRECT
+  - DOMAIN-SUFFIX,bytednsdoc.com,DIRECT
+  - DOMAIN-SUFFIX,pstatp.com,DIRECT
+  - DOMAIN-SUFFIX,ixigua.com,DIRECT
+  - DOMAIN-SUFFIX,toutiao.com,DIRECT
+  - DOMAIN-SUFFIX,jianying.com,DIRECT
+  - DOMAIN-SUFFIX,volces.com,DIRECT
+  - DOMAIN-SUFFIX,volcengine.com,DIRECT
+  # 8g. Bilibili / NetEase / Kuaishou / Weibo / Zhihu / Baidu
+  - DOMAIN-SUFFIX,bilibili.com,DIRECT
+  - DOMAIN-SUFFIX,bilivideo.com,DIRECT
+  - DOMAIN-SUFFIX,hdslb.com,DIRECT
+  - DOMAIN-SUFFIX,biliapi.net,DIRECT
+  - DOMAIN-SUFFIX,biliapi.com,DIRECT
+  - DOMAIN-SUFFIX,163.com,DIRECT
+  - DOMAIN-SUFFIX,126.net,DIRECT
+  - DOMAIN-SUFFIX,127.net,DIRECT
+  - DOMAIN-SUFFIX,netease.com,DIRECT
+  - DOMAIN-SUFFIX,kuaishou.com,DIRECT
+  - DOMAIN-SUFFIX,yximgs.com,DIRECT
+  - DOMAIN-SUFFIX,gifshow.com,DIRECT
+  - DOMAIN-SUFFIX,weibo.com,DIRECT
+  - DOMAIN-SUFFIX,zhihu.com,DIRECT
+  - DOMAIN-SUFFIX,zhimg.com,DIRECT
+  - DOMAIN-SUFFIX,baidu.com,DIRECT
+  - DOMAIN-SUFFIX,bdstatic.com,DIRECT
+  - DOMAIN-SUFFIX,baidubce.com,DIRECT
+  - DOMAIN-SUFFIX,bdimg.com,DIRECT
+  # 8h. Travel / Mobility / Delivery / Banks (mainland; international didiglobal.com stays proxied)
+  - DOMAIN-SUFFIX,didichuxing.com,DIRECT
+  - DOMAIN-SUFFIX,xiaojukeji.com,DIRECT
+  - DOMAIN-SUFFIX,udache.com,DIRECT
+  - DOMAIN-SUFFIX,ctrip.com,DIRECT
+  - DOMAIN-SUFFIX,tripcdn.com,DIRECT
+  - DOMAIN-SUFFIX,qunar.com,DIRECT
+  - DOMAIN-SUFFIX,fliggy.com,DIRECT
+  - DOMAIN-SUFFIX,sf-express.com,DIRECT
+  - DOMAIN-SUFFIX,95516.com,DIRECT
+  - DOMAIN-SUFFIX,unionpay.com,DIRECT
+  - DOMAIN-SUFFIX,ccb.com,DIRECT
+  - DOMAIN-SUFFIX,cmbchina.com,DIRECT
+  - DOMAIN-SUFFIX,abchina.com,DIRECT
+  - DOMAIN-SUFFIX,bankcomm.com,DIRECT
+  # 8i. Mainland .cn TLD (covers .cn, .com.cn, .net.cn, .org.cn, etc., including tbcdn.cn,
+  #     quark.cn, alipay.com.cn, qpic.cn, qlogo.cn, gtimg.cn, feishu.cn, bilivideo.cn,
+  #     weibo.cn, sinaimg.cn, sina.com.cn, 12306.cn, icbc.com.cn, boc.cn)
+  - DOMAIN-SUFFIX,cn,DIRECT
+
+  # 8j. Offline APNIC Mainland China IPv4 CIDRs (strictly CN only: excludes HK/MO/TW/SG/JP/US,
+  #     private/CGNAT/198.18.0.0/15, and overseas DNS/CDN/messaging). Routes raw Mainland China
+  #     IPv4 literals from WeChat/Alipay/Douyin/Xianyu HTTP-DNS & VoIP (non-SNI MMTLS on :80/:443/:8080)
+  #     DIRECT in O(1) without triggering local DNS on unmatched overseas domains (`no-resolve`).
+  - RULE-SET,cn_ip,DIRECT,no-resolve
 
   - MATCH,EXIT
