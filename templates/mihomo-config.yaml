@@ -139,7 +139,15 @@ dns:
     "+.wechatpay.com": *cn_doh
     "+.tenpay.com": *cn_doh
     "+.gtimg.com": *cn_doh
-    "+.myqcloud.com": *cn_doh
+    "+.cos.ap-beijing.myqcloud.com": *cn_doh
+    "+.cos.ap-shanghai.myqcloud.com": *cn_doh
+    "+.cos.ap-guangzhou.myqcloud.com": *cn_doh
+    "+.cos.ap-nanjing.myqcloud.com": *cn_doh
+    "+.cos.ap-chengdu.myqcloud.com": *cn_doh
+    "+.cos.ap-chongqing.myqcloud.com": *cn_doh
+    "+.cos.ap-beijing-fsi.myqcloud.com": *cn_doh
+    "+.cos.ap-shanghai-fsi.myqcloud.com": *cn_doh
+    "+.cos.ap-shenzhen-fsi.myqcloud.com": *cn_doh
     "+.tencent.com": *cn_doh
     "+.tencent-cloud.net": *cn_doh
     "+.qcloud.com": *cn_doh
@@ -535,6 +543,26 @@ rule-providers:
     format: text
     path: ./rules/cn-ip.txt
 
+sub-rules:
+  # Resolved private/loopback/CGNAT/link-local/fake-IP guard for DIRECT domain rules.
+  # Blocks DNS rebinding on .cn or domestic domains into the gateway's home LAN or loopback
+  # services without triggering local DNS on overseas domains before MATCH,EXIT.
+  cn-direct-safe:
+    - IP-CIDR,0.0.0.0/8,REJECT
+    - IP-CIDR,127.0.0.0/8,REJECT
+    - IP-CIDR,10.0.0.0/8,REJECT
+    - IP-CIDR,172.16.0.0/12,REJECT
+    - IP-CIDR,192.168.0.0/16,REJECT
+    - IP-CIDR,100.64.0.0/10,REJECT
+    - IP-CIDR,169.254.0.0/16,REJECT
+    - IP-CIDR,198.18.0.0/15,REJECT
+    - IP-CIDR,224.0.0.0/4,REJECT
+    - IP-CIDR,240.0.0.0/4,REJECT
+    - IP-CIDR6,::1/128,REJECT
+    - IP-CIDR6,fc00::/7,REJECT
+    - IP-CIDR6,fe80::/10,REJECT
+    - MATCH,DIRECT
+
 rules:
   # 1. gw-watch canary isolation (must stay first)
   - AND,((SRC-IP-CIDR,169.254.77.0/30),(IP-CIDR,198.19.254.254/32,no-resolve)),DIRECT
@@ -614,162 +642,170 @@ rules:
   # 7. Apple Maps China / Find My / AutoNavi (DIRECT: overseas proxy nodes drop CN-hosted
   #    *-cn-ssl.ls.apple.com, gs-loc-cn.apple.com, and AutoNavi/Amap tile & shift servers,
   #    and geod needs CN GeoIP on ls.apple.com to load the China vector map manifest).
-  - DOMAIN-SUFFIX,ls.apple.com,DIRECT
-  - DOMAIN,gs-loc.apple.com,DIRECT
-  - DOMAIN,gs-loc-cn.apple.com,DIRECT
-  - DOMAIN-SUFFIX,apple-mapkit.com,DIRECT
-  - DOMAIN,maps.apple.com,DIRECT
-  - DOMAIN-SUFFIX,autonavi.com,DIRECT
-  - DOMAIN-SUFFIX,amap.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,ls.apple.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN,gs-loc.apple.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN,gs-loc-cn.apple.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,apple-mapkit.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN,maps.apple.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,autonavi.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,amap.com),cn-direct-safe
 
   # 8. Chinese Apps & Domestic Services (DIRECT + domestic CN DoH in nameserver-policy above).
   #    Placed after AI-* / dev proxy rules and before MATCH,EXIT; strictly offline-deterministic
   #    (no external GeoIP/GeoSite DB download required). International counterparts (tiktok.com,
   #    capcut.com, larksuite.com, rednote.com, poizon.com, didiglobal.com) stay proxied.
   # 8a. Xianyu / Alibaba / Taobao / Tmall / Alipay / Cainiao / Ele.me
-  - DOMAIN-SUFFIX,goofish.com,DIRECT
-  - DOMAIN-SUFFIX,idlefish.com,DIRECT
-  - DOMAIN-SUFFIX,xianyu.mobi,DIRECT
-  - DOMAIN-SUFFIX,xianyuso.com,DIRECT
-  - DOMAIN-SUFFIX,taobao.com,DIRECT
-  - DOMAIN-SUFFIX,tmall.com,DIRECT
-  - DOMAIN-SUFFIX,tbcache.com,DIRECT
-  - DOMAIN-SUFFIX,taobaocdn.com,DIRECT
-  - DOMAIN-SUFFIX,alicdn.com,DIRECT
-  - DOMAIN-SUFFIX,alicdn.net,DIRECT
-  - DOMAIN-SUFFIX,alibaba.com,DIRECT
-  - DOMAIN-SUFFIX,1688.com,DIRECT
-  - DOMAIN-SUFFIX,alibabausercontent.com,DIRECT
-  - DOMAIN-SUFFIX,aliapp.org,DIRECT
-  - DOMAIN-SUFFIX,alimg.com,DIRECT
-  - DOMAIN-SUFFIX,mmstat.com,DIRECT
-  - DOMAIN-SUFFIX,tanx.com,DIRECT
-  - DOMAIN-SUFFIX,umeng.com,DIRECT
-  - DOMAIN-SUFFIX,umengcloud.com,DIRECT
-  - DOMAIN-SUFFIX,effirst.com,DIRECT
-  - DOMAIN-SUFFIX,emas-poc.com,DIRECT
-  - DOMAIN-SUFFIX,aliyun.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-hangzhou.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-shanghai.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-beijing.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-shenzhen.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-guangzhou.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-chengdu.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-qingdao.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-zhangjiakou.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,oss-cn-nanjing.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,cn-hangzhou.log.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,cn-shanghai.log.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,cn-beijing.log.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,cn-shenzhen.log.aliyuncs.com,DIRECT
-  - DOMAIN,dashscope.aliyuncs.com,DIRECT
-  - DOMAIN-SUFFIX,aliyundrive.com,DIRECT
-  - DOMAIN-SUFFIX,alipan.com,DIRECT
-  - DOMAIN-SUFFIX,alipay.com,DIRECT
-  - DOMAIN-SUFFIX,alipayobjects.com,DIRECT
-  - DOMAIN-SUFFIX,alipaydns.com,DIRECT
-  - DOMAIN-SUFFIX,cainiao.com,DIRECT
-  - DOMAIN-SUFFIX,ele.me,DIRECT
-  - DOMAIN-SUFFIX,elemecdn.com,DIRECT
-  - DOMAIN-SUFFIX,ucweb.com,DIRECT
-  - DOMAIN-SUFFIX,dingtalk.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,goofish.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,idlefish.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,xianyu.mobi),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,xianyuso.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,taobao.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tmall.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tbcache.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,taobaocdn.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alicdn.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alicdn.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alibaba.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,1688.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alibabausercontent.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,aliapp.org),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alimg.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,mmstat.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tanx.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,umeng.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,umengcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,effirst.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,emas-poc.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,aliyun.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-hangzhou.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-shanghai.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-beijing.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-shenzhen.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-guangzhou.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-chengdu.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-qingdao.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-zhangjiakou.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,oss-cn-nanjing.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cn-hangzhou.log.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cn-shanghai.log.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cn-beijing.log.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cn-shenzhen.log.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN,dashscope.aliyuncs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,aliyundrive.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alipan.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alipay.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alipayobjects.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,alipaydns.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cainiao.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,ele.me),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,elemecdn.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,ucweb.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,dingtalk.com),cn-direct-safe
   # 8b. Dianping / Meituan / Maoyan
-  - DOMAIN-SUFFIX,dianping.com,DIRECT
-  - DOMAIN-SUFFIX,dpfile.com,DIRECT
-  - DOMAIN-SUFFIX,51ping.com,DIRECT
-  - DOMAIN-SUFFIX,meituan.com,DIRECT
-  - DOMAIN-SUFFIX,meituan.net,DIRECT
-  - DOMAIN-SUFFIX,sankuai.com,DIRECT
-  - DOMAIN-SUFFIX,maoyan.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,dianping.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,dpfile.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,51ping.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,meituan.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,meituan.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,sankuai.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,maoyan.com),cn-direct-safe
   # 8c. WeChat / Tencent / QQ (includes wechat.com & weixin.com for iOS/macOS MARS/MMTLS sync)
-  - DOMAIN-SUFFIX,qq.com,DIRECT
-  - DOMAIN-SUFFIX,wechat.com,DIRECT
-  - DOMAIN-SUFFIX,weixin.com,DIRECT
-  - DOMAIN-SUFFIX,servicewechat.com,DIRECT
-  - DOMAIN-SUFFIX,wechatpay.com,DIRECT
-  - DOMAIN-SUFFIX,tenpay.com,DIRECT
-  - DOMAIN-SUFFIX,gtimg.com,DIRECT
-  - DOMAIN-SUFFIX,myqcloud.com,DIRECT
-  - DOMAIN-SUFFIX,tencent.com,DIRECT
-  - DOMAIN-SUFFIX,tencent-cloud.net,DIRECT
-  - DOMAIN-SUFFIX,qcloud.com,DIRECT
-  - DOMAIN-SUFFIX,weixinbridge.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,qq.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,wechat.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,weixin.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,servicewechat.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,wechatpay.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tenpay.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,gtimg.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-beijing.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-shanghai.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-guangzhou.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-nanjing.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-chengdu.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-chongqing.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-beijing-fsi.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-shanghai-fsi.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cos.ap-shenzhen-fsi.myqcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tencent.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tencent-cloud.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,qcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,weixinbridge.com),cn-direct-safe
   # 8d. Xiaohongshu / RED (mainland; international rednote.com stays proxied)
-  - DOMAIN-SUFFIX,xiaohongshu.com,DIRECT
-  - DOMAIN-SUFFIX,xhscdn.com,DIRECT
-  - DOMAIN-SUFFIX,xhscdn.net,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,xiaohongshu.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,xhscdn.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,xhscdn.net),cn-direct-safe
   # 8e. JD / Pinduoduo / Dewu / Vipshop / Suning (mainland; international poizon.com stays proxied)
-  - DOMAIN-SUFFIX,jd.com,DIRECT
-  - DOMAIN-SUFFIX,360buyimg.com,DIRECT
-  - DOMAIN-SUFFIX,360buy.com,DIRECT
-  - DOMAIN-SUFFIX,jd.hk,DIRECT
-  - DOMAIN-SUFFIX,jcloudcs.com,DIRECT
-  - DOMAIN-SUFFIX,jdcloud.com,DIRECT
-  - DOMAIN-SUFFIX,pinduoduo.com,DIRECT
-  - DOMAIN-SUFFIX,pddpic.com,DIRECT
-  - DOMAIN-SUFFIX,yangkeduo.com,DIRECT
-  - DOMAIN-SUFFIX,dewu.com,DIRECT
-  - DOMAIN-SUFFIX,shizhuang-inc.com,DIRECT
-  - DOMAIN-SUFFIX,vip.com,DIRECT
-  - DOMAIN-SUFFIX,vipstatic.com,DIRECT
-  - DOMAIN-SUFFIX,suning.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,jd.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,360buyimg.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,360buy.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,jd.hk),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,jcloudcs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,jdcloud.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,pinduoduo.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,pddpic.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,yangkeduo.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,dewu.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,shizhuang-inc.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,vip.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,vipstatic.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,suning.com),cn-direct-safe
   # 8f. Douyin / ByteDance CN (mainland only; international tiktok/capcut/larksuite stay proxied)
-  - DOMAIN-SUFFIX,douyin.com,DIRECT
-  - DOMAIN-SUFFIX,douyinpic.com,DIRECT
-  - DOMAIN-SUFFIX,douyinstatic.com,DIRECT
-  - DOMAIN-SUFFIX,douyinvod.com,DIRECT
-  - DOMAIN-SUFFIX,iesdouyin.com,DIRECT
-  - DOMAIN-SUFFIX,amemv.com,DIRECT
-  - DOMAIN-SUFFIX,snssdk.com,DIRECT
-  - DOMAIN-SUFFIX,byteimg.com,DIRECT
-  - DOMAIN-SUFFIX,bytednsdoc.com,DIRECT
-  - DOMAIN-SUFFIX,pstatp.com,DIRECT
-  - DOMAIN-SUFFIX,ixigua.com,DIRECT
-  - DOMAIN-SUFFIX,toutiao.com,DIRECT
-  - DOMAIN-SUFFIX,jianying.com,DIRECT
-  - DOMAIN-SUFFIX,volces.com,DIRECT
-  - DOMAIN-SUFFIX,volcengine.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,douyin.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,douyinpic.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,douyinstatic.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,douyinvod.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,iesdouyin.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,amemv.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,snssdk.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,byteimg.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,bytednsdoc.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,pstatp.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,ixigua.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,toutiao.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,jianying.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,volces.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,volcengine.com),cn-direct-safe
   # 8g. Bilibili / NetEase / Kuaishou / Weibo / Zhihu / Baidu
-  - DOMAIN-SUFFIX,bilibili.com,DIRECT
-  - DOMAIN-SUFFIX,bilivideo.com,DIRECT
-  - DOMAIN-SUFFIX,hdslb.com,DIRECT
-  - DOMAIN-SUFFIX,biliapi.net,DIRECT
-  - DOMAIN-SUFFIX,biliapi.com,DIRECT
-  - DOMAIN-SUFFIX,163.com,DIRECT
-  - DOMAIN-SUFFIX,126.net,DIRECT
-  - DOMAIN-SUFFIX,127.net,DIRECT
-  - DOMAIN-SUFFIX,netease.com,DIRECT
-  - DOMAIN-SUFFIX,kuaishou.com,DIRECT
-  - DOMAIN-SUFFIX,yximgs.com,DIRECT
-  - DOMAIN-SUFFIX,gifshow.com,DIRECT
-  - DOMAIN-SUFFIX,weibo.com,DIRECT
-  - DOMAIN-SUFFIX,zhihu.com,DIRECT
-  - DOMAIN-SUFFIX,zhimg.com,DIRECT
-  - DOMAIN-SUFFIX,baidu.com,DIRECT
-  - DOMAIN-SUFFIX,bdstatic.com,DIRECT
-  - DOMAIN-SUFFIX,baidubce.com,DIRECT
-  - DOMAIN-SUFFIX,bdimg.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,bilibili.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,bilivideo.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,hdslb.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,biliapi.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,biliapi.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,163.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,126.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,127.net),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,netease.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,kuaishou.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,yximgs.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,gifshow.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,weibo.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,zhihu.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,zhimg.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,baidu.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,bdstatic.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,baidubce.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,bdimg.com),cn-direct-safe
   # 8h. Travel / Mobility / Delivery / Banks (mainland; international didiglobal.com stays proxied)
-  - DOMAIN-SUFFIX,didichuxing.com,DIRECT
-  - DOMAIN-SUFFIX,xiaojukeji.com,DIRECT
-  - DOMAIN-SUFFIX,udache.com,DIRECT
-  - DOMAIN-SUFFIX,ctrip.com,DIRECT
-  - DOMAIN-SUFFIX,tripcdn.com,DIRECT
-  - DOMAIN-SUFFIX,qunar.com,DIRECT
-  - DOMAIN-SUFFIX,fliggy.com,DIRECT
-  - DOMAIN-SUFFIX,sf-express.com,DIRECT
-  - DOMAIN-SUFFIX,95516.com,DIRECT
-  - DOMAIN-SUFFIX,unionpay.com,DIRECT
-  - DOMAIN-SUFFIX,ccb.com,DIRECT
-  - DOMAIN-SUFFIX,cmbchina.com,DIRECT
-  - DOMAIN-SUFFIX,abchina.com,DIRECT
-  - DOMAIN-SUFFIX,bankcomm.com,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,didichuxing.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,xiaojukeji.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,udache.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,ctrip.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,tripcdn.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,qunar.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,fliggy.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,sf-express.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,95516.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,unionpay.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,ccb.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,cmbchina.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,abchina.com),cn-direct-safe
+  - SUB-RULE,(DOMAIN-SUFFIX,bankcomm.com),cn-direct-safe
   # 8i. Mainland .cn TLD (covers .cn, .com.cn, .net.cn, .org.cn, etc., including tbcdn.cn,
   #     quark.cn, alipay.com.cn, qpic.cn, qlogo.cn, gtimg.cn, feishu.cn, bilivideo.cn,
   #     weibo.cn, sinaimg.cn, sina.com.cn, 12306.cn, icbc.com.cn, boc.cn)
-  - DOMAIN-SUFFIX,cn,DIRECT
+  - SUB-RULE,(DOMAIN-SUFFIX,cn),cn-direct-safe
 
-  # 8j. Offline APNIC Mainland China IPv4 CIDRs (strictly CN only: excludes HK/MO/TW/SG/JP/US,
+  # 8j. Offline geographically verified APNIC Mainland China IPv4 CIDRs (excludes overseas CN cloud/HK/MO/TW/SG/JP/US,
   #     private/CGNAT/198.18.0.0/15, and overseas DNS/CDN/messaging). Routes raw Mainland China
   #     IPv4 literals from WeChat/Alipay/Douyin/Xianyu HTTP-DNS & VoIP (non-SNI MMTLS on :80/:443/:8080)
   #     DIRECT in O(1) without triggering local DNS on unmatched overseas domains (`no-resolve`).

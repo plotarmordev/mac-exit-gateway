@@ -287,9 +287,9 @@ rule-providers:
   cn_ip: {}
 """)
 assert warm == ["My-Custom-Priority", "My-Fast-Auto"], warm
-# validate_cn_ip_file accepts the shipped APNIC CN ruleset and rejects empty/private/malformed files
+# validate_cn_ip_file accepts the shipped geo-verified CN ruleset and rejects empty/private/malformed files
 import os, tempfile
-assert m.validate_cn_ip_file(os.path.join(os.path.dirname(sys.argv[1]), "rules", "cn-ip.txt")) >= 4000
+assert m.validate_cn_ip_file(os.path.join(os.path.dirname(sys.argv[1]), "rules", "cn-ip.txt")) >= 3000
 for bad_content in ("", "# only comment\n", "192.168.1.0/24\n", "10.0.0.0/8\n", "198.18.0.0/15\n", "not-a-cidr\n"):
     with tempfile.NamedTemporaryFile("w", delete=False) as tf:
         tf.write(bad_content)
@@ -461,25 +461,30 @@ assert match("www.gstatic.com") == "EXIT", f"www.gstatic.com matched {match('www
 assert match("youtube.com") == "EXIT", f"youtube.com matched {match('youtube.com')!r}"
 assert match("youtu.be") == "EXIT", f"youtu.be matched {match('youtu.be')!r}"
 PY
-chk "Apple Maps China / Find My / AutoNavi domains route DIRECT after private-CIDR guards while general/AI/iCloud stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
-import sys, yaml
+chk "Apple Maps China / Find My / AutoNavi domains route via cn-direct-safe after private-CIDR guards while general/AI/iCloud stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import re, sys, yaml
 with open(sys.argv[1]) as f:
     d = yaml.safe_load(f)
 raw_rules = d["rules"]
-rules = [r.split(",") for r in raw_rules]
 priv_idx = raw_rules.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
 match_idx = raw_rules.index("MATCH,EXIT")
 for rule_line in (
-    "DOMAIN-SUFFIX,ls.apple.com,DIRECT",
-    "DOMAIN,gs-loc.apple.com,DIRECT",
-    "DOMAIN,gs-loc-cn.apple.com,DIRECT",
-    "DOMAIN-SUFFIX,apple-mapkit.com,DIRECT",
-    "DOMAIN,maps.apple.com,DIRECT",
-    "DOMAIN-SUFFIX,autonavi.com,DIRECT",
-    "DOMAIN-SUFFIX,amap.com,DIRECT",
+    "SUB-RULE,(DOMAIN-SUFFIX,ls.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,gs-loc.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,gs-loc-cn.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,apple-mapkit.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN,maps.apple.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,autonavi.com),cn-direct-safe",
+    "SUB-RULE,(DOMAIN-SUFFIX,amap.com),cn-direct-safe",
 ):
     idx = raw_rules.index(rule_line)
     assert priv_idx < idx < match_idx, f"{rule_line} at {idx} outside ({priv_idx}, {match_idx})"
+def parse_rule(line):
+    m = re.match(r"^SUB-RULE,\((DOMAIN(?:-SUFFIX)?),([^,]+)\),cn-direct-safe$", line)
+    if m:
+        return [m.group(1), m.group(2), "DIRECT"]
+    return line.split(",")
+rules = [parse_rule(r) for r in raw_rules]
 def match(host):
     h = host.lower()
     for r in rules:
@@ -520,36 +525,62 @@ for h, want in (
 ):
     assert match(h) == want, f"{h} matched {match(h)!r}, want {want!r}"
 PY
-chk "Chinese apps & .cn route DIRECT with matching domestic CN DoH nameserver-policy while AI/TikTok/overseas stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
-import sys, yaml
+chk "Chinese apps & .cn route via DNS-rebinding-safe cn-direct-safe with 1-to-1 CN DoH while AI/TikTok/overseas cloud stay proxied" python3 - "$(r guest/mihomo-config.yaml)" <<'PY'
+import re, sys, yaml
 with open(sys.argv[1]) as f:
     d = yaml.safe_load(f)
 raw_rules = d["rules"]
-rules = [r.split(",") for r in raw_rules]
 cn_doh = ["https://223.5.5.5/dns-query", "https://120.53.53.53/dns-query"]
 ns_pol = d["dns"]["nameserver-policy"]
 fake_filter = set(d["dns"]["fake-ip-filter"])
 
-# 1. Offline-deterministic: no GeoIP/GeoSite rules that require external DB downloads; no duplicate rules
-assert len(raw_rules) == len(set(raw_rules)), "duplicate rule in rules"
-for r in rules:
-    assert r[0] not in ("GEOIP", "GEOSITE"), f"external GeoDB rule forbidden: {r}"
+# 0. sub-rules.cn-direct-safe enforces resolved private/loopback/LAN/CGNAT/fake-IP REJECT before MATCH,DIRECT
+sub = (d.get("sub-rules") or {}).get("cn-direct-safe")
+assert isinstance(sub, list), f"missing sub-rules.cn-direct-safe: {d.get('sub-rules')!r}"
+for req_rej in (
+    "IP-CIDR,0.0.0.0/8,REJECT",
+    "IP-CIDR,127.0.0.0/8,REJECT",
+    "IP-CIDR,10.0.0.0/8,REJECT",
+    "IP-CIDR,172.16.0.0/12,REJECT",
+    "IP-CIDR,192.168.0.0/16,REJECT",
+    "IP-CIDR,100.64.0.0/10,REJECT",
+    "IP-CIDR,169.254.0.0/16,REJECT",
+    "IP-CIDR,198.18.0.0/15,REJECT",
+    "IP-CIDR,224.0.0.0/4,REJECT",
+    "IP-CIDR,240.0.0.0/4,REJECT",
+):
+    assert req_rej in sub and "no-resolve" not in req_rej, f"missing resolved guard {req_rej} in cn-direct-safe"
+assert sub[-1] == "MATCH,DIRECT", sub
 
-# 2. Ordering & 1-to-1 DIRECT <-> domestic CN DoH nameserver-policy sync
+# 1. Offline-deterministic: no GeoIP/GeoSite rules; no raw domain DIRECT rules bypassing cn-direct-safe; no duplicate rules
+assert len(raw_rules) == len(set(raw_rules)), "duplicate rule in rules"
+parsed_rules = []
+for i, raw in enumerate(raw_rules):
+    m = re.match(r"^SUB-RULE,\((DOMAIN(?:-SUFFIX)?),([^,]+)\),cn-direct-safe$", raw)
+    if m:
+        parsed_rules.append([m.group(1), m.group(2), "DIRECT", True])
+    else:
+        parts = raw.split(",")
+        assert parts[0] not in ("GEOIP", "GEOSITE"), f"external GeoDB rule forbidden: {parts}"
+        if parts[0] in ("DOMAIN", "DOMAIN-SUFFIX"):
+            assert parts[2] != "DIRECT", f"raw domain DIRECT rule bypasses cn-direct-safe: {raw}"
+        parsed_rules.append(parts + [False])
+
+# 2. Ordering & 1-to-1 cn-direct-safe <-> domestic CN DoH nameserver-policy sync
 priv_idx = raw_rules.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
 ai_end_idx = raw_rules.index("DOMAIN-SUFFIX,githubassets.com,AI-Safe")
 match_idx = raw_rules.index("MATCH,EXIT")
 assert priv_idx < ai_end_idx < match_idx
-for i, r in enumerate(rules):
-    if r[0] in ("DOMAIN", "DOMAIN-SUFFIX") and r[2] == "DIRECT":
-        assert ai_end_idx < i < match_idx, f"DIRECT rule {r} out of order (idx={i})"
+for i, r in enumerate(parsed_rules):
+    if r[-1] is True:
+        assert ai_end_idx < i < match_idx, f"cn-direct-safe rule {r} out of order (idx={i})"
         pol_key = r[1] if r[0] == "DOMAIN" else "+." + r[1]
         assert ns_pol.get(pol_key) == cn_doh, f"missing/mismatched nameserver-policy for {pol_key!r}: {ns_pol.get(pol_key)!r}"
 assert not any(k in fake_filter for k in ("+.goofish.com", "+.taobao.com", "+.cn")), "CN domains must stay on fake-ip"
 
 def match_rule(host):
     h = host.lower()
-    for r in rules:
+    for r in parsed_rules:
         t = r[0]
         if t == "DOMAIN" and h == r[1].lower():
             return r[2]
@@ -573,7 +604,7 @@ def match_ns(host):
             return v
     return None
 
-# 3. Major Chinese apps + .cn MUST route DIRECT and resolve via domestic CN DoH
+# 3. Major Chinese apps + mainland COS + .cn MUST route DIRECT and resolve via domestic CN DoH
 for h in (
     "www.goofish.com", "h5api.m.goofish.com", "acs.m.goofish.com", "idlefish.com", "xianyu.mobi",
     "g.alicdn.com", "slsrole.alicdn.com", "m.taobao.com", "amdc.m.taobao.com", "tmall.com",
@@ -584,7 +615,7 @@ for h in (
     "szextshort.weixin.qq.com", "res.wx.qq.com", "servicewechat.com", "tenpay.com",
     "wechat.com", "www.wechat.com", "long.wechat.com", "short.wechat.com",
     "szshort.wechat.com", "szlong.wechat.com", "weixin.com",
-    "qpic.cn", "gtimg.cn", "gtimg.com", "myqcloud.com",
+    "qpic.cn", "gtimg.cn", "gtimg.com", "bucket.cos.ap-guangzhou.myqcloud.com",
     "www.xiaohongshu.com", "sns-webpic-qc.xhscdn.com",
     "m.jd.com", "img10.360buyimg.com", "mobile.yangkeduo.com", "pinduoduo.com", "www.dewu.com",
     "www.douyin.com", "p3-pc-sign.douyinpic.com", "v26-web.douyinvod.com", "aweme.snssdk.com",
@@ -608,6 +639,8 @@ for h, want in (
     ("www.didiglobal.com", "EXIT"),
     ("dashscope-intl.aliyuncs.com", "EXIT"),
     ("oss-us-west-1.aliyuncs.com", "EXIT"),
+    ("bucket.cos.ap-singapore.myqcloud.com", "EXIT"),
+    ("bucket.cos.na-siliconvalley.myqcloud.com", "EXIT"),
     ("www.google.com", "AI-Google"),
     ("generativelanguage.googleapis.com", "AI-Google"),
     ("api.openai.com", "AI-OpenAI"),
@@ -667,7 +700,7 @@ with open(sys.argv[2]) as f:
         assert net.is_global, f"non-global CIDR {net} at line {lineno}"
         seen.add(line)
         nets.append(net)
-assert 4000 <= len(nets) <= 12000, f"unexpected cn_ip CIDR count: {len(nets)}"
+assert 3000 <= len(nets) <= 12000, f"unexpected cn_ip CIDR count: {len(nets)}"
 
 # Zero overlap with private/reserved/CGNAT/fake-ip or overseas DNS/CDN/messaging/cloud blocks
 forbidden = [
@@ -675,6 +708,7 @@ forbidden = [
     "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
     "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
     "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9",
+    "49.51.0.0/16",
     "104.16.0.0/12", "172.64.0.0/13", "198.41.192.0/18", "162.159.0.0/16",
     "149.154.160.0/20", "91.108.4.0/22", "91.108.56.0/22",
     "157.240.0.0/16", "31.13.64.0/18", "179.60.192.0/22",
@@ -822,7 +856,7 @@ priv_idx = r.index("IP-CIDR,169.254.0.0/16,REJECT,no-resolve")
 top_idx = r.index("DOMAIN-SUFFIX,custom-target.example,custom-node")
 ai_idx = r.index("DOMAIN-SUFFIX,githubassets.com,AI-Safe")
 after_ai_idx = r.index("DOMAIN-SUFFIX,example.com,My-Custom-Group")
-direct_idx = r.index("DOMAIN-SUFFIX,ls.apple.com,DIRECT")
+direct_idx = r.index("SUB-RULE,(DOMAIN-SUFFIX,ls.apple.com),cn-direct-safe")
 match_idx = r.index("MATCH,EXIT")
 assert priv_idx < top_idx < ai_idx < after_ai_idx < direct_idx < match_idx
 PY
